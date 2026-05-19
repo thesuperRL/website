@@ -1,0 +1,23 @@
+{
+  // Spacing / newlines
+  "MD009": true,
+  "MD012": { "maximum": 1 },
+  "MD022": true,
+  "MD031": true,
+  "MD032": true,
+  "MD047": true,
+  "MD058": true,
+  // List structure
+  "MD005": true,
+  "MD007": { "indent": 2 },
+  "MD030": { "ul_single": 1, "ol_single": 1, "ul_multi": 1, "ol_multi": 1 },
+  // Relaxed for Obsidian notes
+  "MD010": false,
+  "MD013": false,
+  "MD024": false,
+  "MD025": false,
+  "MD033": false,
+  "MD036": false,
+  "MD041": false,
+  "MD051": false
+}

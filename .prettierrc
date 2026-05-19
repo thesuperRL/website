@@ -1,0 +1,12 @@
+{
+  "proseWrap": "preserve",
+  "overrides": [
+    {
+      "files": ["website-slash-blog/**/*.md"],
+      "options": {
+        "proseWrap": "preserve",
+        "embeddedLanguageFormatting": "off"
+      }
+    }
+  ]
+}

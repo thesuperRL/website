@@ -1,0 +1,7 @@
+{
+  "globs": ["website-slash-blog/**/*.md"],
+  "ignores": [
+    "website-slash-blog/.obsidian/**",
+    "website-slash-blog/.trash/**"
+  ]
+}
