@@ -11,6 +11,7 @@
     "format:notes": "markdownlint-cli2 --fix && prettier --write \"website-slash-blog/**/*.md\""
   },
   "dependencies": {
+    "d3-force": "^3.0.0",
     "date-fns": "^3.6.0",
     "gray-matter": "^4.0.3",
     "highlight.js": "^11.10.0",
@@ -24,6 +25,7 @@
   },
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.15",
+    "@types/d3-force": "^3.0.10",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

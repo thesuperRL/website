@@ -37,6 +37,11 @@ export interface VaultFrontmatter {
   date?:        string | Date
   tags?:        string[]
   description?: string
+  /**
+   * When true, the file is omitted from the home-page graph (still routable).
+   * Example:  hide: true
+   */
+  hide?:       boolean | string
   [key: string]: unknown
 }
 
@@ -66,6 +71,10 @@ export interface GraphNode {
   slug?:    string
   category?: string | null
   val?:     number
+  /** Drawn circle radius in graph coords (set client-side). */
+  visualR?:    number
+  /** Collision radius for d3-force (set client-side from label layout). */
+  collisionR?: number
   // Pinned position (d3-force)
   fx?:      number
   fy?:      number
@@ -217,6 +226,24 @@ export function getRootFile(slug: string): VaultFile | null {
 // Graph builder
 // ---------------------------------------------------------------------------
 
+/** True when frontmatter marks a note as hidden from the graph. */
+function isHiddenFromGraph(fm: VaultFrontmatter): boolean {
+  const hide = fm.hide
+  if (hide === true) return true
+  if (typeof hide === 'string') {
+    const v = hide.trim().toLowerCase()
+    return v === 'true' || v === 'yes' || v === '1'
+  }
+  return false
+}
+
+/** Whether a vault note should appear as a page node on the home graph. */
+export function shouldShowOnGraph(file: VaultFile): boolean {
+  if (!file.content.trim()) return false
+  if (isHiddenFromGraph(file.frontmatter)) return false
+  return true
+}
+
 /**
  * Converts the vault structure into a force-graph-compatible node/link dataset.
  *
@@ -244,6 +271,7 @@ export function buildGraphData(
   // Root-level pages (other than Ryan Li.md)
   for (const file of rootFiles) {
     if (file.slug === 'ryan-li') continue
+    if (!shouldShowOnGraph(file)) continue
     const id = `root-${file.slug}`
     nodes.push({ id, name: file.graphLabel, type: 'page', slug: file.slug, category: null, val: 6 })
     links.push({ source: 'ryan-li', target: id })
@@ -256,9 +284,8 @@ export function buildGraphData(
     links.push({ source: 'ryan-li', target: catId })
 
     for (const file of cat.files) {
-      // Skip files with no content (only frontmatter)
-      if (!file.content.trim()) continue
-      
+      if (!shouldShowOnGraph(file)) continue
+
       const fileId = `file-${cat.slug}-${file.slug}`
       nodes.push({
         id:       fileId,

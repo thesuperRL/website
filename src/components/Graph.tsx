@@ -17,6 +17,7 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
+import { forceCollide, type Force } from 'd3-force'
 import {
   categoryConfig, defaultConfig,
   rootNodeColor, rootNodeImage, rootPageColor,
@@ -25,6 +26,17 @@ import type { GraphNode, GraphLink } from '@/lib/vault'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), { ssr: false }) as any
+
+/** Zoomed-out scale → largest label layout in graph coordinates. */
+const MIN_GLOBAL_SCALE   = 0.4
+const CHARGE_STRENGTH           = -0.95  // base repulsion (all pairs, via charge)
+const DISCONNECTED_CHARGE_EXTRA = -1.40 // added repulsion only for unlinked pairs
+const COLLISION_GAP      = 20   // min px between node edges
+const COLLISION_STRENGTH = 1
+const COLLISION_ITERS    = 16
+const SEED_PAD           = 28   // extra space when placing initial positions
+const ROOT_SIZE_FACTOR   = 1.18   // root must be larger than any other node
+const ROOT_RADIUS_FLOOR  = 22
 
 interface Props {
   nodes: GraphNode[]
@@ -134,6 +146,329 @@ function getLinkColor(node: GraphNode): string {
   return 'rgba(139, 92, 246, 0.25)'
 }
 
+interface LabelLayout {
+  radius:     number
+  fontSize:   number
+  fontWeight: number
+  lines:      string[]
+  lineHeight: number
+}
+
+function maxLineWidth(node: GraphNode, fontSize: number): number {
+  const em = node.type === 'root' ? 10 : node.type === 'category' ? 9 : 8
+  return fontSize * em
+}
+
+/** Split a single token that exceeds the line width (no spaces). */
+function breakLongToken(
+  ctx: CanvasRenderingContext2D,
+  token: string,
+  maxW: number,
+): string[] {
+  if (ctx.measureText(token).width <= maxW) return [token]
+  const parts: string[] = []
+  let cur = ''
+  for (const ch of token) {
+    const next = cur + ch
+    if (ctx.measureText(next).width <= maxW || cur === '') cur = next
+    else { parts.push(cur); cur = ch }
+  }
+  if (cur) parts.push(cur)
+  return parts
+}
+
+/** Word-wrap + explicit `\n` line breaks. */
+function wrapLabelLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+): string[] {
+  const lines: string[] = []
+  for (const paragraph of text.split('\n')) {
+    const words = paragraph.trim() ? paragraph.trim().split(/\s+/) : []
+    if (words.length === 0) {
+      if (text.includes('\n')) lines.push('')
+      continue
+    }
+    let current = ''
+    for (const word of words) {
+      for (const chunk of breakLongToken(ctx, word, maxW)) {
+        const candidate = current ? `${current} ${chunk}` : chunk
+        if (!current || ctx.measureText(candidate).width <= maxW) current = candidate
+        else { lines.push(current); current = chunk }
+      }
+    }
+    if (current) lines.push(current)
+  }
+  return lines.length > 0 ? lines : ['']
+}
+
+function labelBlockHeight(
+  ctx: CanvasRenderingContext2D,
+  lines: string[],
+  lineHeight: number,
+  fontSize: number,
+): number {
+  if (lines.length <= 1) {
+    const m = ctx.measureText(lines[0] ?? '')
+    return (m.actualBoundingBoxAscent ?? fontSize * 0.78) +
+           (m.actualBoundingBoxDescent ?? fontSize * 0.22)
+  }
+  return (lines.length - 1) * lineHeight + fontSize * 0.9
+}
+
+function measureBodyRadius(
+  ctx: CanvasRenderingContext2D,
+  node: GraphNode,
+  globalScale: number,
+): number {
+  const showLabel =
+    node.type === 'root' || node.type === 'category' || node.type === 'page'
+  const defaultRadius =
+    node.type === 'root' ? ROOT_RADIUS_FLOOR : node.type === 'category' ? 9 : 5.5
+  return showLabel
+    ? layoutNodeLabel(ctx, node, globalScale).radius
+    : defaultRadius
+}
+
+/** Radius used for drawing and pointer hit-testing. */
+function getDisplayRadius(
+  ctx: CanvasRenderingContext2D,
+  node: GraphNode,
+  globalScale: number,
+): number {
+  const r = measureBodyRadius(ctx, node, globalScale)
+  if (node.type === 'root' && node.visualR != null) return Math.max(r, node.visualR)
+  return r
+}
+
+function layoutNodeLabel(
+  ctx: CanvasRenderingContext2D,
+  node: GraphNode,
+  globalScale: number,
+): LabelLayout {
+  const baseSize   = node.type === 'root' ? 14 : node.type === 'category' ? 9 : 7
+  const fontWeight = node.type === 'root' ? 600 : 400
+  const fontSize   = Math.max(4, Math.min(baseSize, 14 / globalScale))
+
+  ctx.font = `${fontWeight} ${fontSize}px "Inter", system-ui, sans-serif`
+  const maxW       = maxLineWidth(node, fontSize)
+  const lines      = wrapLabelLines(ctx, node.name, maxW)
+  const lineHeight = fontSize * 1.2
+  let widest = 0
+  for (const line of lines) widest = Math.max(widest, ctx.measureText(line).width)
+  const textH  = labelBlockHeight(ctx, lines, lineHeight, fontSize)
+  const pad    = fontSize * 0.5
+  const radius = Math.max(widest, textH) / 2 + pad
+
+  return { radius, fontSize, fontWeight, lines, lineHeight }
+}
+
+function assignNodeMetrics(nodes: GraphNode[]): void {
+  if (typeof document === 'undefined') return
+  const ctx = document.createElement('canvas').getContext('2d')
+  if (!ctx) return
+
+  const bodyR = new Map<string, number>()
+  for (const node of nodes) {
+    bodyR.set(node.id, measureBodyRadius(ctx, node, MIN_GLOBAL_SCALE))
+  }
+
+  let maxNonRoot = 0
+  for (const node of nodes) {
+    if (node.type !== 'root') maxNonRoot = Math.max(maxNonRoot, bodyR.get(node.id) ?? 0)
+  }
+
+  for (const node of nodes) {
+    let r = bodyR.get(node.id) ?? 8
+    if (node.type === 'root') {
+      r = Math.max(r, maxNonRoot * ROOT_SIZE_FACTOR, ROOT_RADIUS_FLOOR)
+    }
+    node.visualR    = r
+    const stroke    = node.type === 'root' ? 2.5 : 1
+    node.collisionR = r + stroke + COLLISION_GAP / 2
+    node.val        = r * r
+  }
+}
+
+/** Radial layout so the simulation does not spin up from a stacked origin. */
+function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  const root = byId.get('ryan-li')
+  if (!root) return
+
+  root.x = 0
+  root.y = 0
+  root.vx = 0
+  root.vy = 0
+
+  const childrenOf = new Map<string, string[]>()
+  for (const { source, target } of links) {
+    if (!childrenOf.has(source)) childrenOf.set(source, [])
+    childrenOf.get(source)!.push(target)
+  }
+
+  const rootR = root.collisionR ?? 30
+  const orbit1 = childrenOf.get('ryan-li') ?? []
+  let maxL1R = 0
+  for (const id of orbit1) {
+    maxL1R = Math.max(maxL1R, byId.get(id)?.collisionR ?? 14)
+  }
+  const R1 = rootR + maxL1R + SEED_PAD
+  orbit1.forEach((id, i) => {
+    const node = byId.get(id)
+    if (!node) return
+    const angle = (2 * Math.PI * i) / orbit1.length - Math.PI / 2
+    node.x = Math.cos(angle) * R1
+    node.y = Math.sin(angle) * R1
+    node.vx = 0
+    node.vy = 0
+  })
+
+  for (const parentId of orbit1) {
+    const kids = childrenOf.get(parentId) ?? []
+    const parent = byId.get(parentId)
+    if (!parent || kids.length === 0) continue
+    const pAngle = Math.atan2(parent.y ?? 0, parent.x ?? 0)
+    let maxKidR = 0
+    for (const kidId of kids) {
+      maxKidR = Math.max(maxKidR, byId.get(kidId)?.collisionR ?? 14)
+    }
+    const R2 = (parent.collisionR ?? 14) + maxKidR + SEED_PAD
+    const spread = Math.min(Math.PI / 2, kids.length * 0.35)
+    kids.forEach((id, i) => {
+      const node = byId.get(id)
+      if (!node) return
+      const t = kids.length === 1 ? 0 : (i / (kids.length - 1) - 0.5) * spread
+      const angle = pAngle + t
+      node.x = (parent.x ?? 0) + Math.cos(angle) * R2
+      node.y = (parent.y ?? 0) + Math.sin(angle) * R2
+      node.vx = 0
+      node.vy = 0
+    })
+  }
+}
+
+function linkKey(idA: string, idB: string): string {
+  return idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`
+}
+
+function buildLinkAdjacency(links: GraphLink[]): Set<string> {
+  const adjacent = new Set<string>()
+  for (const { source, target } of links) {
+    adjacent.add(linkKey(source, target))
+  }
+  return adjacent
+}
+
+function isNodeFixed(node: GraphNode): boolean {
+  return node.fx != null && node.fy != null
+}
+
+/**
+ * Pairwise repulsion across every node pair (including the pinned root).
+ * Linked pairs use connectedStrength; others use disconnectedStrength.
+ * Fixed nodes still push movable neighbors — only free nodes receive velocity.
+ */
+function forcePairwiseRepel(
+  adjacent: Set<string>,
+  connectedStrength: number,
+  disconnectedStrength: number,
+): Force<GraphNode, undefined> {
+  let nodes: GraphNode[] = []
+
+  function force(alpha: number) {
+    const n = nodes.length
+    for (let i = 0; i < n; i++) {
+      const a = nodes[i]
+      const ax = a.x ?? 0
+      const ay = a.y ?? 0
+      const ra = a.collisionR ?? 14
+      const aFixed = isNodeFixed(a)
+      for (let j = i + 1; j < n; j++) {
+        const b = nodes[j]
+        const bx = b.x ?? 0
+        const by = b.y ?? 0
+        const rb = b.collisionR ?? 14
+        const bFixed = isNodeFixed(b)
+
+        let dx = bx - ax
+        let dy = by - ay
+        let dist = Math.hypot(dx, dy)
+        if (dist < 1) dist = 1
+
+        const linked = adjacent.has(linkKey(a.id, b.id))
+        const strength = linked ? connectedStrength : disconnectedStrength
+        const repel = (strength * alpha * (ra + rb)) / dist
+        const fx = (dx / dist) * repel
+        const fy = (dy / dist) * repel
+
+        if (!aFixed) {
+          a.vx = (a.vx ?? 0) - fx
+          a.vy = (a.vy ?? 0) - fy
+        }
+        if (!bFixed) {
+          b.vx = (b.vx ?? 0) + fx
+          b.vy = (b.vy ?? 0) + fy
+        }
+      }
+    }
+  }
+
+  force.initialize = (n: GraphNode[]) => { nodes = n }
+  return force
+}
+
+function zeroVelocities(nodes: GraphNode[]): void {
+  for (const node of nodes) {
+    node.vx = 0
+    node.vy = 0
+  }
+}
+
+/** Hold nodes at seeded positions during warmup so charge cannot spin the graph. */
+function pinNodesAtSeed(nodes: GraphNode[]): void {
+  for (const node of nodes) {
+    if (node.type === 'root') {
+      node.fx = 0
+      node.fy = 0
+    } else {
+      node.fx = node.x
+      node.fy = node.y
+    }
+  }
+}
+
+function unpinNodes(nodes: GraphNode[]): void {
+  for (const node of nodes) {
+    if (node.type === 'root') continue
+    delete node.fx
+    delete node.fy
+  }
+  zeroVelocities(nodes)
+}
+
+function drawLabelLines(
+  ctx: CanvasRenderingContext2D,
+  lines: string[],
+  x: number,
+  y: number,
+  lineHeight: number,
+  fillStyle: string,
+  shadowOffsets?: readonly (readonly [number, number])[],
+) {
+  const blockOffset = ((lines.length - 1) * lineHeight) / 2
+  ctx.fillStyle = fillStyle
+  for (let i = 0; i < lines.length; i++) {
+    const ly = y - blockOffset + i * lineHeight
+    if (shadowOffsets) {
+      for (const [dx, dy] of shadowOffsets) ctx.fillText(lines[i], x + dx, ly + dy)
+    } else {
+      ctx.fillText(lines[i], x, ly)
+    }
+  }
+}
+
 // ── Component ──────────────────────────────────────────────────────────────
 
 export default function Graph({ nodes, links }: Props) {
@@ -153,6 +488,47 @@ export default function Graph({ nodes, links }: Props) {
   // Bump this counter whenever an image finishes loading so the canvas repaints
   const [, setImageTick] = useState(0)
   const triggerRepaint = useCallback(() => setImageTick(n => n + 1), [])
+  const forcesReady    = useRef(false)
+  const layoutReleased = useRef(false)
+
+  const setupSimulationForces = useCallback((reheat: boolean) => {
+    const fg = graphRef.current
+    if (!fg) return false
+
+    const adjacent = buildLinkAdjacency(links)
+
+    // Center force pulls toward origin and creates torque around the pinned root
+    fg.d3Force('center', null)
+    fg.d3Force('charge', null)
+    fg.d3Force(
+      'collision',
+      forceCollide<GraphNode>()
+        .radius((n: GraphNode) => n.collisionR ?? 14)
+        .strength(COLLISION_STRENGTH)
+        .iterations(COLLISION_ITERS),
+    )
+    fg.d3Force(
+      'pairwiseRepel',
+      forcePairwiseRepel(adjacent, CHARGE_STRENGTH, DISCONNECTED_CHARGE_EXTRA),
+    )
+    zeroVelocities(nodes)
+    if (reheat) fg.d3ReheatSimulation()
+    forcesReady.current = true
+    return true
+  }, [nodes, links])
+
+  // Metrics, seeded layout, collision — once per graph data change
+  useEffect(() => {
+    forcesReady.current = false
+    layoutReleased.current = false
+    assignNodeMetrics(nodes)
+    seedInitialPositions(nodes, links)
+    pinNodesAtSeed(nodes)
+    zeroVelocities(nodes)
+
+    const id = requestAnimationFrame(() => setupSimulationForces(true))
+    return () => cancelAnimationFrame(id)
+  }, [nodes, links, setupSimulationForces])
 
   // ── Window resize ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -212,6 +588,10 @@ export default function Graph({ nodes, links }: Props) {
     // No hover feedback
   }, [])
 
+  const handleNodeDrag = useCallback(() => {
+    graphRef.current?.d3ReheatSimulation()
+  }, [])
+
   // ── Node drag handler (keep root pinned) ─────────────────────────────────
   const handleNodeDragEnd = useCallback((node: GraphNode) => {
     if (node.type === 'root') {
@@ -219,10 +599,24 @@ export default function Graph({ nodes, links }: Props) {
       node.fx = 0
       node.fy = 0
     } else {
-      // Unfix other nodes so they can move freely
-      node.fx = undefined
-      node.fy = undefined
+      // Fix node at dragged position
+      node.fx = node.x
+      node.fy = node.y
     }
+    graphRef.current?.d3ReheatSimulation()
+  }, [])
+
+  const paintPointerArea = useCallback((
+    node: GraphNode,
+    color: string,
+    ctx: CanvasRenderingContext2D,
+    globalScale: number,
+  ) => {
+    const r = getDisplayRadius(ctx, node, globalScale)
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.arc(node.x ?? 0, node.y ?? 0, r, 0, 2 * Math.PI)
+    ctx.fill()
   }, [])
 
   // ── Node painter ─────────────────────────────────────────────────────────
@@ -231,14 +625,19 @@ export default function Graph({ nodes, links }: Props) {
     ctx: CanvasRenderingContext2D,
     globalScale: number,
   ) => {
-    const x      = node.x ?? 0
-    const y      = node.y ?? 0
-    const color  = getNodeColor(node)
-    const radius = node.type === 'root' ? 14 : node.type === 'category' ? 9 : 5.5
+    const x         = node.x ?? 0
+    const y         = node.y ?? 0
+    const color     = getNodeColor(node)
+    const showLabel =
+      node.type === 'root' || node.type === 'category' || node.type === 'page'
+    const labelLayout = showLabel
+      ? layoutNodeLabel(ctx, node, globalScale)
+      : null
+    const radius = getDisplayRadius(ctx, node, globalScale)
 
     // ── Glow halo (always, even for image nodes) ──────────────────────
     if (node.type !== 'page') {
-      const haloR = radius * 2.8
+      const haloR = radius * 1.6
       const g = ctx.createRadialGradient(x, y, radius * 0.3, x, y, haloR)
       g.addColorStop(0, color + 'aa')
       g.addColorStop(1, 'transparent')
@@ -270,22 +669,17 @@ export default function Graph({ nodes, links }: Props) {
     ctx.stroke()
 
     // ── Label ─────────────────────────────────────────────────────────
-    const showLabel =
-      node.type === 'root' || node.type === 'category' || node.type === 'page'
-
-    if (showLabel) {
-      const maxW     = node.type === 'root' ? 80 : node.type === 'category' ? 70 : 60
-      const fontSize = Math.max(3.5, Math.min(11, 13 / globalScale))
-      ctx.font         = `${node.type === 'root' ? 600 : 400} ${fontSize}px "Inter", system-ui, sans-serif`
+    if (labelLayout) {
+      const { fontSize, fontWeight, lines, lineHeight } = labelLayout
+      const shadows = [[-0.5, 0.5], [0.5, 0.5], [-0.5, -0.5], [0.5, -0.5]] as const
+      ctx.font         = `${fontWeight} ${fontSize}px "Inter", system-ui, sans-serif`
       ctx.textAlign    = 'center'
-      ctx.textBaseline = 'top'
-      // Shadow pass
-      ctx.fillStyle = 'rgba(13, 11, 30, 0.75)'
-      for (const [dx, dy] of [[-0.5, 0.5], [0.5, 0.5], [-0.5, -0.5], [0.5, -0.5]] as const) {
-        ctx.fillText(node.name, x + dx, y + radius + 3 + dy, maxW)
-      }
-      ctx.fillStyle = node.type === 'root' ? '#ffffff' : 'rgba(255,255,255,0.88)'
-      ctx.fillText(node.name, x, y + radius + 3, maxW)
+      ctx.textBaseline = 'middle'
+      drawLabelLines(ctx, lines, x, y, lineHeight, 'rgba(13, 11, 30, 0.8)', shadows)
+      drawLabelLines(
+        ctx, lines, x, y, lineHeight,
+        node.type === 'root' ? '#ffffff' : 'rgba(255,255,255,0.92)',
+      )
     }
   }, [triggerRepaint])
 
@@ -307,21 +701,28 @@ export default function Graph({ nodes, links }: Props) {
         backgroundColor="#0d0b1e"
         nodeRelSize={1}
         nodeCanvasObject={paintNode}
+        nodePointerAreaPaint={paintPointerArea}
         linkColor={paintLink}
         linkWidth={1.2}
-        linkDistance={350}
-        chargeStrength={-1200}
-        d3AlphaDecay={0.01}
-        d3VelocityDecay={0.2}
+        linkDistance={450}
+        linkStrength={0}
+        d3AlphaDecay={0.028}
+        d3VelocityDecay={0.55}
         onNodeClick={handleNodeClick}
         onNodeHover={handleNodeHover}
+        onNodeDrag={handleNodeDrag}
         onNodeDragEnd={handleNodeDragEnd}
         enableNodeDrag={true}
         enableZoomInteraction={false}
         enablePanInteraction={false}
-        warmupTicks={100}
-        cooldownTicks={180}
+        warmupTicks={120}
+        cooldownTicks={200}
         onEngineStop={() => {
+          if (!forcesReady.current) setupSimulationForces(false)
+          if (!layoutReleased.current) {
+            unpinNodes(nodes)
+            layoutReleased.current = true
+          }
           if (!ready && graphRef.current) {
             graphRef.current.centerAt(0, 0, 0)
             graphRef.current.zoom(zoomLevel.current, 0)
