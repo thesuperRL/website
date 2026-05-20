@@ -34,7 +34,9 @@ const DISCONNECTED_CHARGE_EXTRA = -1.40 // added repulsion only for unlinked pai
 const COLLISION_GAP      = 20   // min px between node edges
 const COLLISION_STRENGTH = 1
 const COLLISION_ITERS    = 16
-const SEED_PAD           = 28   // extra space when placing initial positions
+const SEED_PAD           = 40   // extra space when placing initial positions
+const SEED_ORBIT_SCALE   = 1.75
+const WARMUP_TICKS       = 18   // brief pin at seed layout (was 120)
 const ROOT_SIZE_FACTOR   = 1.18   // root must be larger than any other node
 const ROOT_RADIUS_FLOOR  = 22
 
@@ -297,8 +299,10 @@ function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
   const root = byId.get('ryan-li')
   if (!root) return
 
-  root.x = 0
-  root.y = 0
+  root.x  = 0
+  root.y  = 0
+  root.fx = 0
+  root.fy = 0
   root.vx = 0
   root.vy = 0
 
@@ -314,11 +318,12 @@ function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
   for (const id of orbit1) {
     maxL1R = Math.max(maxL1R, byId.get(id)?.collisionR ?? 14)
   }
-  const R1 = rootR + maxL1R + SEED_PAD
+  const R1 = (rootR + maxL1R + SEED_PAD) * SEED_ORBIT_SCALE
+  const golden = Math.PI * (3 - Math.sqrt(5))
   orbit1.forEach((id, i) => {
     const node = byId.get(id)
     if (!node) return
-    const angle = (2 * Math.PI * i) / orbit1.length - Math.PI / 2
+    const angle = i * golden - Math.PI / 2
     node.x = Math.cos(angle) * R1
     node.y = Math.sin(angle) * R1
     node.vx = 0
@@ -334,7 +339,7 @@ function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
     for (const kidId of kids) {
       maxKidR = Math.max(maxKidR, byId.get(kidId)?.collisionR ?? 14)
     }
-    const R2 = (parent.collisionR ?? 14) + maxKidR + SEED_PAD
+    const R2 = ((parent.collisionR ?? 14) + maxKidR + SEED_PAD) * SEED_ORBIT_SCALE
     const spread = Math.min(Math.PI / 2, kids.length * 0.35)
     kids.forEach((id, i) => {
       const node = byId.get(id)
@@ -490,6 +495,7 @@ export default function Graph({ nodes, links }: Props) {
   const triggerRepaint = useCallback(() => setImageTick(n => n + 1), [])
   const forcesReady    = useRef(false)
   const layoutReleased = useRef(false)
+  const engineTicks    = useRef(0)
 
   const setupSimulationForces = useCallback((reheat: boolean) => {
     const fg = graphRef.current
@@ -521,6 +527,7 @@ export default function Graph({ nodes, links }: Props) {
   useEffect(() => {
     forcesReady.current = false
     layoutReleased.current = false
+    engineTicks.current = 0
     assignNodeMetrics(nodes)
     seedInitialPositions(nodes, links)
     pinNodesAtSeed(nodes)
@@ -713,8 +720,16 @@ export default function Graph({ nodes, links }: Props) {
         enableNodeDrag={true}
         enableZoomInteraction={false}
         enablePanInteraction={false}
-        warmupTicks={120}
-        cooldownTicks={200}
+        warmupTicks={WARMUP_TICKS}
+        cooldownTicks={120}
+        onEngineTick={() => {
+          if (layoutReleased.current) return
+          engineTicks.current += 1
+          if (engineTicks.current >= WARMUP_TICKS) {
+            unpinNodes(nodes)
+            layoutReleased.current = true
+          }
+        }}
         onEngineStop={() => {
           if (!forcesReady.current) setupSimulationForces(false)
           if (!layoutReleased.current) {
