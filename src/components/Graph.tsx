@@ -592,16 +592,14 @@ export default function Graph({ nodes, links }: Props) {
     graphRef.current?.d3ReheatSimulation()
   }, [])
 
-  // ── Node drag handler (keep root pinned) ─────────────────────────────────
+  // ── Node drag end (only root stays pinned) ───────────────────────────────
   const handleNodeDragEnd = useCallback((node: GraphNode) => {
     if (node.type === 'root') {
-      // Keep root pinned at origin
       node.fx = 0
       node.fy = 0
     } else {
-      // Fix node at dragged position
-      node.fx = node.x
-      node.fy = node.y
+      delete node.fx
+      delete node.fy
     }
     graphRef.current?.d3ReheatSimulation()
   }, [])
