@@ -17,7 +17,7 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
-import { forceCollide, forceLink, type Force } from 'd3-force'
+import { forceCollide, type Force } from 'd3-force'
 import {
   categoryConfig, defaultConfig,
   rootNodeColor, rootNodeImage, rootPageColor,
@@ -29,14 +29,13 @@ const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), { ssr: false 
 
 /** Zoomed-out scale → largest label layout in graph coordinates. */
 const MIN_GLOBAL_SCALE   = 0.4
-const DISCONNECTED_CHARGE_EXTRA = -1.40 // repulsion strength for unlinked pairs
-const LINK_DISTANCE      = 60  // target edge length (spring rest length)
-const LINK_STRENGTH      = 1    // how strongly linked nodes converge to LINK_DISTANCE
+const UNLINKED_REPEL_STRENGTH = 4000  // inverse-square repulsion between unlinked pairs
+const LINK_DISTANCE             = 60   // spring rest length for every linked edge
+const LINK_STRENGTH_DEFAULT     = 0.9  // category ↔ page
+const LINK_STRENGTH_ROOT_CHILD  = 0.35 // weaker: root is pinned, so the child absorbs the full pull
 const COLLISION_GAP      = 20   // min px between node edges
 const COLLISION_STRENGTH = 1
 const COLLISION_ITERS    = 16
-const SEED_PAD           = 40   // extra space when placing initial positions
-const SEED_ORBIT_SCALE   = 1.75
 const WARMUP_TICKS       = 18   // brief pin at seed layout (was 120)
 const ROOT_SIZE_FACTOR   = 1.18   // root must be larger than any other node
 const ROOT_RADIUS_FLOOR  = 22
@@ -315,13 +314,8 @@ function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
     childrenOf.get(source)!.push(target)
   }
 
-  const rootR = root.collisionR ?? 30
   const orbit1 = childrenOf.get('ryan-li') ?? []
-  let maxL1R = 0
-  for (const id of orbit1) {
-    maxL1R = Math.max(maxL1R, byId.get(id)?.collisionR ?? 14)
-  }
-  const R1 = (rootR + maxL1R + SEED_PAD) * SEED_ORBIT_SCALE
+  const R1 = LINK_DISTANCE
   const golden = Math.PI * (3 - Math.sqrt(5))
   orbit1.forEach((id, i) => {
     const node = byId.get(id)
@@ -337,20 +331,24 @@ function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
     const kids = childrenOf.get(parentId) ?? []
     const parent = byId.get(parentId)
     if (!parent || kids.length === 0) continue
-    const pAngle = Math.atan2(parent.y ?? 0, parent.x ?? 0)
-    let maxKidR = 0
-    for (const kidId of kids) {
-      maxKidR = Math.max(maxKidR, byId.get(kidId)?.collisionR ?? 14)
-    }
-    const R2 = ((parent.collisionR ?? 14) + maxKidR + SEED_PAD) * SEED_ORBIT_SCALE
-    const spread = Math.min(Math.PI / 2, kids.length * 0.35)
+    const px = parent.x ?? 0
+    const py = parent.y ?? 0
+    const pDist = Math.hypot(px, py) || 1
+    // Always place pages further from origin than their parent (never inward)
+    const outX = px / pDist
+    const outY = py / pDist
+    const R2 = LINK_DISTANCE
+    const spread = Math.min(Math.PI / 3, kids.length * 0.28)
     kids.forEach((id, i) => {
       const node = byId.get(id)
       if (!node) return
       const t = kids.length === 1 ? 0 : (i / (kids.length - 1) - 0.5) * spread
-      const angle = pAngle + t
-      node.x = (parent.x ?? 0) + Math.cos(angle) * R2
-      node.y = (parent.y ?? 0) + Math.sin(angle) * R2
+      const cos = Math.cos(t)
+      const sin = Math.sin(t)
+      const dx = outX * cos - outY * sin
+      const dy = outX * sin + outY * cos
+      node.x = px + dx * R2
+      node.y = py + dy * R2
       node.vx = 0
       node.vy = 0
     })
@@ -377,15 +375,116 @@ function buildLinkAdjacency(links: GraphLink[]): Set<string> {
   return adjacent
 }
 
+function targetLinkDistance(_link: GraphLink): number {
+  return LINK_DISTANCE
+}
+
+/** Root is pinned — full spring strength on the free child feels like extra center pull. */
+function targetLinkStrength(link: GraphLink): number {
+  const src = linkEndpointId(link.source as string | GraphNode)
+  if (src === 'ryan-li') return LINK_STRENGTH_ROOT_CHILD
+  return LINK_STRENGTH_DEFAULT
+}
+
+interface ResolvedTreeLink {
+  parent:   GraphNode
+  child:    GraphNode
+  distance: number
+  strength: number
+  fromRoot: boolean
+}
+
+function resolveTreeLinks(links: GraphLink[], nodes: GraphNode[]): ResolvedTreeLink[] {
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  const resolved: ResolvedTreeLink[] = []
+
+  for (const link of links) {
+    const srcId = linkEndpointId(link.source as string | GraphNode)
+    const tgtId = linkEndpointId(link.target as string | GraphNode)
+    const parent =
+      (typeof link.source === 'object' ? link.source : byId.get(srcId)) as GraphNode | undefined
+    const child =
+      (typeof link.target === 'object' ? link.target : byId.get(tgtId)) as GraphNode | undefined
+    if (!parent || !child) continue
+
+    resolved.push({
+      parent,
+      child,
+      distance: targetLinkDistance(link),
+      strength: targetLinkStrength(link),
+      fromRoot: srcId === 'ryan-li',
+    })
+  }
+
+  return resolved
+}
+
+/** Ideal child position: always outward from the origin, never between parent and root. */
+function idealChildPosition(
+  parent: GraphNode,
+  child: GraphNode,
+  distance: number,
+  fromRoot: boolean,
+): { x: number; y: number } {
+  const px = parent.x ?? 0
+  const py = parent.y ?? 0
+  const cx = child.x ?? 0
+  const cy = child.y ?? 0
+
+  if (fromRoot) {
+    const cDist = Math.hypot(cx, cy) || 1
+    return { x: (cx / cDist) * distance, y: (cy / cDist) * distance }
+  }
+
+  const pDist = Math.hypot(px, py)
+  if (pDist < 1) {
+    const cDist = Math.hypot(cx, cy) || 1
+    return { x: px + (cx / cDist) * distance, y: py + (cy / cDist) * distance }
+  }
+
+  const outX = px / pDist
+  const outY = py / pDist
+  return { x: px + outX * distance, y: py + outY * distance }
+}
+
+/**
+ * Tree springs: parent→child rest position is radially outward from the origin.
+ * d3 forceLink pulls along the straight parent–child chord, which bends subtrees inward.
+ */
+function forceTreeLinks(treeLinks: ResolvedTreeLink[]): Force<GraphNode, undefined> {
+  function force(alpha: number) {
+    for (const { parent, child, distance, strength, fromRoot } of treeLinks) {
+      if (isNodeFixed(parent) && isNodeFixed(child)) continue
+
+      const { x: ix, y: iy } = idealChildPosition(parent, child, distance, fromRoot)
+      const cx = child.x ?? 0
+      const cy = child.y ?? 0
+      const dx = ix - cx
+      const dy = iy - cy
+      const gap = Math.hypot(dx, dy) || 1
+      const pull = strength * alpha * (gap / distance)
+      const fx = (dx / gap) * pull
+      const fy = (dy / gap) * pull
+
+      if (!isNodeFixed(child)) {
+        child.vx = (child.vx ?? 0) + fx
+        child.vy = (child.vy ?? 0) + fy
+      }
+    }
+  }
+
+  force.initialize = () => {}
+  return force
+}
+
 function isNodeFixed(node: GraphNode): boolean {
   return node.fx != null && node.fy != null
 }
 
 /**
- * Repulsion between unlinked node pairs only (linked pairs use the link spring).
- * Fixed nodes still push movable neighbors — only free nodes receive velocity.
+ * Simple inverse-square repulsion between unlinked pairs (linked pairs use tree springs).
  */
-function forcePairwiseRepel(
+function forceSimpleRepel(
   adjacent: Set<string>,
   strength: number,
 ): Force<GraphNode, undefined> {
@@ -397,7 +496,6 @@ function forcePairwiseRepel(
       const a = nodes[i]
       const ax = a.x ?? 0
       const ay = a.y ?? 0
-      const ra = a.collisionR ?? 14
       const aFixed = isNodeFixed(a)
       for (let j = i + 1; j < n; j++) {
         const b = nodes[j]
@@ -405,15 +503,15 @@ function forcePairwiseRepel(
 
         const bx = b.x ?? 0
         const by = b.y ?? 0
-        const rb = b.collisionR ?? 14
         const bFixed = isNodeFixed(b)
 
-        let dx = bx - ax
-        let dy = by - ay
-        let dist = Math.hypot(dx, dy)
-        if (dist < 1) dist = 1
+        const dx = bx - ax
+        const dy = by - ay
+        let distSq = dx * dx + dy * dy
+        if (distSq < 1) distSq = 1
 
-        const repel = (strength * alpha * (ra + rb)) / dist
+        const repel = (strength * alpha) / distSq
+        const dist = Math.sqrt(distSq)
         const fx = (dx / dist) * repel
         const fy = (dy / dist) * repel
 
@@ -517,16 +615,13 @@ export default function Graph({ nodes, links }: Props) {
     if (!fg) return false
 
     const adjacent = buildLinkAdjacency(links)
-    const repulsionStrength = DISCONNECTED_CHARGE_EXTRA
-    const linkForce = forceLink<GraphNode, GraphLink>()
-      .id(d => d.id)
-      .distance(LINK_DISTANCE)
-      .strength(LINK_STRENGTH)
-      .links(links)
+    const repulsionStrength = UNLINKED_REPEL_STRENGTH
+    const treeLinks = resolveTreeLinks(links, nodes)
 
     fg.d3Force('center', null)
     fg.d3Force('charge', null)
-    fg.d3Force('link', linkForce)
+    fg.d3Force('link', null)
+    fg.d3Force('treeLink', forceTreeLinks(treeLinks))
     fg.d3Force(
       'collision',
       forceCollide<GraphNode>()
@@ -534,7 +629,7 @@ export default function Graph({ nodes, links }: Props) {
         .strength(COLLISION_STRENGTH)
         .iterations(COLLISION_ITERS),
     )
-    fg.d3Force('pairwiseRepel', forcePairwiseRepel(adjacent, repulsionStrength))
+    fg.d3Force('repel', forceSimpleRepel(adjacent, repulsionStrength))
     zeroVelocities(nodes)
     if (reheat) fg.d3ReheatSimulation()
     forcesReady.current = true
