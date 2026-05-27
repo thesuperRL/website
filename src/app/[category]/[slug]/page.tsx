@@ -134,7 +134,11 @@ export default async function PostPage({ params }: Props) {
             </div>
           }
         >
-          <MarkdownContent content={file.content} accentColor={cfg.accentColor} />
+          <MarkdownContent
+            content={file.content}
+            noteRelativePath={file.relativePath}
+            accentColor={cfg.accentColor}
+          />
         </Suspense>
       </main>
     </div>

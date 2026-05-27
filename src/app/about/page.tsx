@@ -35,7 +35,7 @@ export default function AboutPage() {
         )}
 
         {file?.content ? (
-          <MarkdownContent content={file.content} />
+          <MarkdownContent content={file.content} noteRelativePath={file.relativePath} />
         ) : (
           <p className="text-slate-500 italic">
             Add content to <code className="text-violet-400">Ryan Li.md</code> in your vault to populate this page.

@@ -49,6 +49,8 @@ export interface VaultFile {
   slug:         string   // URL-safe version of the filename
   rawFilename:  string   // original filename without .md
   category:     string | null  // null = vault-root file
+  /** Path to the .md file relative to the vault root (POSIX slashes). */
+  relativePath: string
   title:        string
   /** Short label for the graph node (alias → aliases[0] → title). */
   graphLabel:   string
@@ -150,6 +152,7 @@ function parseFile(filePath: string, categorySlug: string | null): VaultFile {
     slug,
     rawFilename,
     category: categorySlug,
+    relativePath: path.relative(VAULT_PATH, filePath).split(path.sep).join('/'),
     title,
     graphLabel,
     content,
@@ -306,17 +309,100 @@ export function buildGraphData(
 // Markdown pre-processor (Obsidian → standard MD)
 // ---------------------------------------------------------------------------
 
+/** Public URL for a vault file (images, etc.) served by `/vault-media/[...path]`. */
+export function vaultMediaUrl(vaultRelativePath: string): string {
+  return '/vault-media/' + vaultRelativePath.split('/').map(encodeURIComponent).join('/')
+}
+
+function isPathInsideVault(candidate: string): boolean {
+  const normalized = path.normalize(candidate)
+  const vaultRoot = path.normalize(VAULT_PATH + path.sep)
+  return normalized === path.normalize(VAULT_PATH) || normalized.startsWith(vaultRoot)
+}
+
+function findVaultFileByBasename(dir: string, basename: string): string | null {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (IGNORED_DIRS.has(entry.name) || IGNORED_FILES.has(entry.name)) continue
+
+    const fullPath = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      const found = findVaultFileByBasename(fullPath, basename)
+      if (found) return found
+    } else if (entry.isFile() && entry.name === basename) {
+      return path.relative(VAULT_PATH, fullPath).split(path.sep).join('/')
+    }
+  }
+  return null
+}
+
+/** Resolve an Obsidian attachment/embed target to a vault-relative file path. */
+export function resolveVaultAttachment(
+  target: string,
+  noteRelativePath: string,
+): string | null {
+  const trimmed = target.trim()
+  if (!trimmed) return null
+
+  const noteDir = path.dirname(noteRelativePath)
+  const candidates = [
+    path.join(noteDir, trimmed),
+    trimmed,
+  ]
+
+  for (const rel of candidates) {
+    const fullPath = path.join(VAULT_PATH, rel)
+    if (!isPathInsideVault(fullPath)) continue
+    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+      return path.relative(VAULT_PATH, fullPath).split(path.sep).join('/')
+    }
+  }
+
+  return findVaultFileByBasename(VAULT_PATH, path.basename(trimmed))
+}
+
+function imageEmbedToMarkdown(
+  target: string,
+  size: string | undefined,
+  noteRelativePath: string | undefined,
+): string {
+  if (!noteRelativePath) return ''
+
+  const resolved = resolveVaultAttachment(target, noteRelativePath)
+  if (!resolved) return ''
+
+  const url = vaultMediaUrl(resolved)
+  const alt = path.basename(target, path.extname(target))
+  const width = size?.trim()
+
+  if (width && /^\d+$/.test(width)) {
+    return `<img src="${url}" alt="${alt}" width="${width}" />`
+  }
+
+  return `![${alt}](${url})`
+}
+
+/** Escape `{`/`}` inside a LaTeX segment so MDX does not treat them as JSX. */
+function escapeMdxBracesInMath(math: string): string {
+  return math.replace(/(?<!\\)\{/g, '\\{').replace(/(?<!\\)\}/g, '\\}')
+}
+
 /**
  * Converts Obsidian-specific syntax to standard Markdown so MDX Remote
  * can render it without parse errors.
  */
-export function preprocessMarkdown(content: string): string {
+export function preprocessMarkdown(
+  content: string,
+  options?: { noteRelativePath?: string },
+): string {
+  const noteRelativePath = options?.noteRelativePath
+
   return content
     // <https://url> → [https://url](https://url) (autolinks that MDX treats as HTML tags)
     .replace(/<(https?:\/\/[^\s>]+)>/g, '[$1]($1)')
-    // [[target|alias]] → [alias](/target-slug)
-    // [[target]]       → [target](/target-slug)
-    .replace(/!\[\[([^\]]+)\]\]/g, '')  // drop embed syntax first
+    // ![[image.png|602]] → markdown/HTML image
+    .replace(/!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, size?: string) =>
+      imageEmbedToMarkdown(target, size, noteRelativePath),
+    )
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => {
       const display = alias?.trim() ?? target.trim()
       const slug = slugify(target.trim())
@@ -324,4 +410,7 @@ export function preprocessMarkdown(content: string): string {
     })
     // ==highlight== → <mark>highlight</mark>
     .replace(/==([^=]+)==/g, '<mark>$1</mark>')
+    // $$…$$ and $…$ — escape braces in LaTeX (e.g. $d_{model}$) before MDX parse
+    .replace(/\$\$([\s\S]+?)\$\$/g, (_, math: string) => '$$' + escapeMdxBracesInMath(math) + '$$')
+    .replace(/\$([^$\n]+?)\$/g, (_, math: string) => '$' + escapeMdxBracesInMath(math) + '$')
 }

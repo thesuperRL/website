@@ -7,7 +7,7 @@
  *
  * Obsidian syntax handled before parsing:
  *   - [[wikilinks]]  → standard markdown links
- *   - ![[embeds]]    → removed
+ *   - ![[embeds]]    → vault images via /vault-media/…
  *   - ==highlights== → <mark>
  */
 
@@ -17,13 +17,15 @@ import rehypeHighlight from 'rehype-highlight'
 import { preprocessMarkdown } from '@/lib/vault'
 
 interface Props {
-  content:      string
+  content:            string
+  /** Vault-relative path to the source .md file (for resolving ![[images]]). */
+  noteRelativePath?:  string
   /** Optional accent colour injected for the `<mark>` element */
-  accentColor?: string
+  accentColor?:       string
 }
 
-export default async function MarkdownContent({ content, accentColor }: Props) {
-  const processed = preprocessMarkdown(content)
+export default async function MarkdownContent({ content, noteRelativePath, accentColor }: Props) {
+  const processed = preprocessMarkdown(content, { noteRelativePath })
 
   return (
     <article

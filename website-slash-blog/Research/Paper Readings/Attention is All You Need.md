@@ -1,6 +1,8 @@
 # Attention is All You Need
 
-Paper: <https://arxiv.org/pdf/1706.03762>
+**Paper**: <https://arxiv.org/pdf/1706.03762>
+
+**Replication**: https://github.com/thesuperRL/aayn-replication
 
 # Notes
 
@@ -132,5 +134,3 @@ In this paper the authors introduced the Transformer, which is groundbreaking in
 A sub-discovery is that of the self-attention layer, which is able to parse the entire sentence at once using matrix multiplication and the like, increasing the speed of training by far. A sentence position encoding is added to allow the machine to understand the word positions, intentionally a sinusoid because that allows for uncapped growth in size of sentence and makes each operation of word position linear.
 
 The transformer is able to replace the old convolution or recurrent layers previously used for this purpose.
-
-# Replication

@@ -453,6 +453,12 @@ function unpinNodes(nodes: GraphNode[]): void {
   zeroVelocities(nodes)
 }
 
+/** Pin every node at its current position so the layout stays still during navigation. */
+function freezeAllNodes(nodes: GraphNode[]): void {
+  pinNodesAtSeed(nodes)
+  zeroVelocities(nodes)
+}
+
 function drawLabelLines(
   ctx: CanvasRenderingContext2D,
   lines: string[],
@@ -566,8 +572,10 @@ export default function Graph({ nodes, links }: Props) {
   // ── Node click with zoom animation ──────────────────────────────────────
   const handleNodeClick = useCallback((node: GraphNode) => {
     if (!graphRef.current || isNavigating.current) return
-    
+
     isNavigating.current = true
+    freezeAllNodes(nodes)
+
     const bg = getDestinationBg(node)
     
     // Start overlay fade
@@ -588,7 +596,7 @@ export default function Graph({ nodes, links }: Props) {
     setTimeout(() => {
       router.push(getTargetUrl(node))
     }, 1320)
-  }, [router])
+  }, [router, nodes])
   
   // ── Cursor ───────────────────────────────────────────────────────────────
   const handleNodeHover = useCallback(() => {
