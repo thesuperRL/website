@@ -509,7 +509,8 @@ export default function Graph({ nodes, links }: Props) {
 
     const adjacent = buildLinkAdjacency(links)
 
-    // Center force pulls toward origin and creates torque around the pinned root
+    // Disable default d3 link/center/charge — link force pulls children toward parents (→ root)
+    fg.d3Force('link', null)
     fg.d3Force('center', null)
     fg.d3Force('charge', null)
     fg.d3Force(
@@ -717,8 +718,6 @@ export default function Graph({ nodes, links }: Props) {
         nodePointerAreaPaint={paintPointerArea}
         linkColor={paintLink}
         linkWidth={1.2}
-        linkDistance={450}
-        linkStrength={0}
         d3AlphaDecay={0.028}
         d3VelocityDecay={0.55}
         onNodeClick={handleNodeClick}
