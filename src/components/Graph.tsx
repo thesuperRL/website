@@ -17,7 +17,7 @@
 import { useRef, useCallback, useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
-import { forceCollide, type Force } from 'd3-force'
+import { forceCollide, forceLink, type Force } from 'd3-force'
 import {
   categoryConfig, defaultConfig,
   rootNodeColor, rootNodeImage, rootPageColor,
@@ -29,8 +29,9 @@ const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), { ssr: false 
 
 /** Zoomed-out scale → largest label layout in graph coordinates. */
 const MIN_GLOBAL_SCALE   = 0.4
-const CHARGE_STRENGTH           = -0.95  // base repulsion (all pairs, via charge)
-const DISCONNECTED_CHARGE_EXTRA = -1.40 // added repulsion only for unlinked pairs
+const DISCONNECTED_CHARGE_EXTRA = -1.40 // repulsion strength for unlinked pairs
+const LINK_DISTANCE      = 140  // target edge length (spring rest length)
+const LINK_STRENGTH      = 1    // how strongly linked nodes converge to LINK_DISTANCE
 const COLLISION_GAP      = 20   // min px between node edges
 const COLLISION_STRENGTH = 1
 const COLLISION_ITERS    = 16
@@ -307,7 +308,9 @@ function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
   root.vy = 0
 
   const childrenOf = new Map<string, string[]>()
-  for (const { source, target } of links) {
+  for (const link of links) {
+    const source = linkEndpointId(link.source as string | GraphNode)
+    const target = linkEndpointId(link.target as string | GraphNode)
     if (!childrenOf.has(source)) childrenOf.set(source, [])
     childrenOf.get(source)!.push(target)
   }
@@ -354,14 +357,22 @@ function seedInitialPositions(nodes: GraphNode[], links: GraphLink[]): void {
   }
 }
 
+function linkEndpointId(value: string | GraphNode): string {
+  if (typeof value === 'object' && value !== null && 'id' in value) return value.id
+  return String(value)
+}
+
 function linkKey(idA: string, idB: string): string {
   return idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`
 }
 
 function buildLinkAdjacency(links: GraphLink[]): Set<string> {
   const adjacent = new Set<string>()
-  for (const { source, target } of links) {
-    adjacent.add(linkKey(source, target))
+  for (const link of links) {
+    adjacent.add(linkKey(
+      linkEndpointId(link.source as string | GraphNode),
+      linkEndpointId(link.target as string | GraphNode),
+    ))
   }
   return adjacent
 }
@@ -371,14 +382,12 @@ function isNodeFixed(node: GraphNode): boolean {
 }
 
 /**
- * Pairwise repulsion across every node pair (including the pinned root).
- * Linked pairs use connectedStrength; others use disconnectedStrength.
+ * Repulsion between unlinked node pairs only (linked pairs use the link spring).
  * Fixed nodes still push movable neighbors — only free nodes receive velocity.
  */
 function forcePairwiseRepel(
   adjacent: Set<string>,
-  connectedStrength: number,
-  disconnectedStrength: number,
+  strength: number,
 ): Force<GraphNode, undefined> {
   let nodes: GraphNode[] = []
 
@@ -392,6 +401,8 @@ function forcePairwiseRepel(
       const aFixed = isNodeFixed(a)
       for (let j = i + 1; j < n; j++) {
         const b = nodes[j]
+        if (adjacent.has(linkKey(a.id, b.id))) continue
+
         const bx = b.x ?? 0
         const by = b.y ?? 0
         const rb = b.collisionR ?? 14
@@ -402,8 +413,6 @@ function forcePairwiseRepel(
         let dist = Math.hypot(dx, dy)
         if (dist < 1) dist = 1
 
-        const linked = adjacent.has(linkKey(a.id, b.id))
-        const strength = linked ? connectedStrength : disconnectedStrength
         const repel = (strength * alpha * (ra + rb)) / dist
         const fx = (dx / dist) * repel
         const fy = (dy / dist) * repel
@@ -508,11 +517,16 @@ export default function Graph({ nodes, links }: Props) {
     if (!fg) return false
 
     const adjacent = buildLinkAdjacency(links)
+    const repulsionStrength = DISCONNECTED_CHARGE_EXTRA
+    const linkForce = forceLink<GraphNode, GraphLink>()
+      .id(d => d.id)
+      .distance(LINK_DISTANCE)
+      .strength(LINK_STRENGTH)
+      .links(links)
 
-    // Disable default d3 link/center/charge — link force pulls children toward parents (→ root)
-    fg.d3Force('link', null)
     fg.d3Force('center', null)
     fg.d3Force('charge', null)
+    fg.d3Force('link', linkForce)
     fg.d3Force(
       'collision',
       forceCollide<GraphNode>()
@@ -520,10 +534,7 @@ export default function Graph({ nodes, links }: Props) {
         .strength(COLLISION_STRENGTH)
         .iterations(COLLISION_ITERS),
     )
-    fg.d3Force(
-      'pairwiseRepel',
-      forcePairwiseRepel(adjacent, CHARGE_STRENGTH, DISCONNECTED_CHARGE_EXTRA),
-    )
+    fg.d3Force('pairwiseRepel', forcePairwiseRepel(adjacent, repulsionStrength))
     zeroVelocities(nodes)
     if (reheat) fg.d3ReheatSimulation()
     forcesReady.current = true
