@@ -30,7 +30,7 @@ const ForceGraph2D = dynamic(() => import('react-force-graph-2d'), { ssr: false 
 /** Zoomed-out scale → largest label layout in graph coordinates. */
 const MIN_GLOBAL_SCALE   = 0.4
 const DISCONNECTED_CHARGE_EXTRA = -1.40 // repulsion strength for unlinked pairs
-const LINK_DISTANCE      = 140  // target edge length (spring rest length)
+const LINK_DISTANCE      = 60  // target edge length (spring rest length)
 const LINK_STRENGTH      = 1    // how strongly linked nodes converge to LINK_DISTANCE
 const COLLISION_GAP      = 20   // min px between node edges
 const COLLISION_STRENGTH = 1
