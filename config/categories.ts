@@ -27,6 +27,8 @@
  * ────────────────────────────────────────────────────────────────────────
  */
 
+import { profilePhoto } from './profileNode'
+
 export interface CategoryConfig {
   /** Colour of the category node circle in the graph */
   nodeColor: string
@@ -78,13 +80,13 @@ export const categoryConfig: Record<string, CategoryConfig> = {
 
   // ── Starter templates for common CMU-colour categories ───────────────
   //
-  // research: {
-  //   nodeColor:   '#043673',   // Blue Thread
-  //   pageColor:   '#007BC0',   // Highlands Sky
-  //   bgColor:     '#020d1c',
-  //   textColor:   '#dbeafe',
-  //   accentColor: '#007BC0',
-  // },
+  research: {
+    nodeColor:   '#043673',   // Blue Thread
+    pageColor:   '#007BC0',   // Highlands Sky
+    bgColor:     '#020d1c',
+    textColor:   '#dbeafe',
+    accentColor: '#007BC0',
+  },
   //
   // projects: {
   //   nodeColor:   '#009647',   // Green Thread
@@ -118,9 +120,9 @@ export const rootNodeColor = '#f8fafc'
 
 /**
  * Optional image to texture-fill the Ryan Li node.
- * Set to null for a plain white circle.
+ * Uses the same photo as /about (see config/profileNode.ts).
  */
-export const rootNodeImage: string | null = null
+export const rootNodeImage: string | null = profilePhoto
 
 // ── Fallback for unconfigured categories ─────────────────────────────────
 

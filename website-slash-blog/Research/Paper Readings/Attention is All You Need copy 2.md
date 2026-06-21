@@ -1,10 +1,12 @@
-# Attention is All You Need
-
-**Paper**: <https://arxiv.org/pdf/1706.03762>
-
-**Replication**: https://github.com/thesuperRL/aayn-replication
-
-# Notes
+---
+type: paper-replication
+title: Attention is All You Need
+alias: Transformers
+paper: https://arxiv.org/pdf/1706.03762
+replication: https://github.com/thesuperRL/aayn-replication
+status: complete
+notes: inline
+---
 
 ## Previous Work & Background
 

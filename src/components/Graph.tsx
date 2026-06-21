@@ -14,14 +14,30 @@
  *   fly directly to that node before navigating.
  */
 
-import { useRef, useCallback, useEffect, useState } from 'react'
+import { useRef, useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import { forceCollide, type Force } from 'd3-force'
 import {
+  PROFILE_NODE_GRAPH_RADIUS,
+  PROFILE_NODE_STROKE_PX,
+  GRAPH_DEFAULT_ZOOM,
+} from '../../config/profileNode'
+import {
   categoryConfig, defaultConfig,
   rootNodeColor, rootNodeImage, rootPageColor,
 } from '../../config/categories'
+import { drawProfileCenterNode } from '@/lib/drawProfileCenterNode'
+import {
+  animateGraphNodesRetract,
+  getNodeAlpha,
+} from '@/lib/graphCenterTransition'
+import {
+  consumeCenterTransitionEnter,
+  peekCenterTransitionEnter,
+} from '../../config/centerTransition'
+import { useCenterTransition } from '@/context/CenterTransitionContext'
+import { categoryEmergenceColor } from '@/components/CenterTransitionOverlay'
 import type { GraphNode, GraphLink } from '@/lib/vault'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -37,8 +53,6 @@ const COLLISION_GAP      = 20   // min px between node edges
 const COLLISION_STRENGTH = 1
 const COLLISION_ITERS    = 16
 const WARMUP_TICKS       = 18   // brief pin at seed layout (was 120)
-const ROOT_SIZE_FACTOR   = 1.18   // root must be larger than any other node
-const ROOT_RADIUS_FLOOR  = 22
 
 interface Props {
   nodes: GraphNode[]
@@ -148,6 +162,27 @@ function getLinkColor(node: GraphNode): string {
   return 'rgba(139, 92, 246, 0.25)'
 }
 
+function withLinkAlpha(base: string, alpha: number): string {
+  if (alpha >= 0.98) return base
+  if (alpha < 0.04) return 'rgba(0,0,0,0)'
+
+  const rgba = base.match(/^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/)
+  if (rgba) {
+    const [, r, g, b, a] = rgba
+    return `rgba(${r},${g},${b},${parseFloat(a) * alpha})`
+  }
+
+  if (base.length === 9 && base.startsWith('#')) {
+    const r = parseInt(base.slice(1, 3), 16)
+    const g = parseInt(base.slice(3, 5), 16)
+    const b = parseInt(base.slice(5, 7), 16)
+    const a = parseInt(base.slice(7, 9), 16) / 255
+    return `rgba(${r},${g},${b},${a * alpha})`
+  }
+
+  return base
+}
+
 interface LabelLayout {
   radius:     number
   fontSize:   number
@@ -227,7 +262,7 @@ function measureBodyRadius(
   const showLabel =
     node.type === 'root' || node.type === 'category' || node.type === 'page'
   const defaultRadius =
-    node.type === 'root' ? ROOT_RADIUS_FLOOR : node.type === 'category' ? 9 : 5.5
+    node.type === 'root' ? PROFILE_NODE_GRAPH_RADIUS : node.type === 'category' ? 9 : 5.5
   return showLabel
     ? layoutNodeLabel(ctx, node, globalScale).radius
     : defaultRadius
@@ -240,7 +275,7 @@ function getDisplayRadius(
   globalScale: number,
 ): number {
   const r = measureBodyRadius(ctx, node, globalScale)
-  if (node.type === 'root' && node.visualR != null) return Math.max(r, node.visualR)
+  if (node.type === 'root' && node.visualR != null) return node.visualR
   return r
 }
 
@@ -276,18 +311,13 @@ function assignNodeMetrics(nodes: GraphNode[]): void {
     bodyR.set(node.id, measureBodyRadius(ctx, node, MIN_GLOBAL_SCALE))
   }
 
-  let maxNonRoot = 0
-  for (const node of nodes) {
-    if (node.type !== 'root') maxNonRoot = Math.max(maxNonRoot, bodyR.get(node.id) ?? 0)
-  }
-
   for (const node of nodes) {
     let r = bodyR.get(node.id) ?? 8
     if (node.type === 'root') {
-      r = Math.max(r, maxNonRoot * ROOT_SIZE_FACTOR, ROOT_RADIUS_FLOOR)
+      r = PROFILE_NODE_GRAPH_RADIUS
     }
     node.visualR    = r
-    const stroke    = node.type === 'root' ? 2.5 : 1
+    const stroke    = node.type === 'root' ? PROFILE_NODE_STROKE_PX : 1
     node.collisionR = r + stroke + COLLISION_GAP / 2
     node.val        = r * r
   }
@@ -596,7 +626,7 @@ export default function Graph({ nodes, links }: Props) {
   const router       = useRouter()
 
   // Tracks current zoom so the wheel handler can accumulate it
-  const zoomLevel    = useRef(2.5)
+  const zoomLevel    = useRef(GRAPH_DEFAULT_ZOOM)
   // Prevents the wheel handler from fighting the navigation zoom
   const isNavigating = useRef(false)
 
@@ -604,11 +634,25 @@ export default function Graph({ nodes, links }: Props) {
   const [ready, setReady]       = useState(false)
   const [overlay, setOverlay]   = useState<Overlay | null>(null)
   // Bump this counter whenever an image finishes loading so the canvas repaints
-  const [, setImageTick] = useState(0)
+  const [imageTick, setImageTick] = useState(0)
   const triggerRepaint = useCallback(() => setImageTick(n => n + 1), [])
+  const noopRepaint    = useCallback(() => {}, [])
   const forcesReady    = useRef(false)
   const layoutReleased = useRef(false)
   const engineTicks    = useRef(0)
+  const alphaById      = useRef(new Map<string, number>())
+  const enterPlayed    = useRef(false)
+  const awaitingEnter  = useRef(
+    typeof window !== 'undefined' && peekCenterTransitionEnter() === 'from-about',
+  )
+  const layoutSeeded   = useRef(false)
+
+  const {
+    registerGraphHandlers,
+    setCategoryEmergenceItems,
+    transitionToAbout,
+    isTransitioning,
+  } = useCenterTransition()
 
   const setupSimulationForces = useCallback((reheat: boolean) => {
     const fg = graphRef.current
@@ -638,17 +682,107 @@ export default function Graph({ nodes, links }: Props) {
 
   // Metrics, seeded layout, collision — once per graph data change
   useEffect(() => {
-    forcesReady.current = false
-    layoutReleased.current = false
-    engineTicks.current = 0
     assignNodeMetrics(nodes)
-    seedInitialPositions(nodes, links)
-    pinNodesAtSeed(nodes)
-    zeroVelocities(nodes)
 
-    const id = requestAnimationFrame(() => setupSimulationForces(true))
+    if (!layoutSeeded.current) {
+      seedInitialPositions(nodes, links)
+      pinNodesAtSeed(nodes)
+      layoutSeeded.current = true
+      layoutReleased.current = false
+      engineTicks.current = 0
+    }
+
+    zeroVelocities(nodes)
+    forcesReady.current = false
+
+    const shouldReheat = !awaitingEnter.current && !enterPlayed.current
+    const id = requestAnimationFrame(() => setupSimulationForces(shouldReheat))
     return () => cancelAnimationFrame(id)
   }, [nodes, links, setupSimulationForces])
+
+  useLayoutEffect(() => {
+    if (!awaitingEnter.current) return
+    for (const node of nodes) {
+      if (node.type !== 'root') alphaById.current.set(node.id, 0)
+    }
+  }, [nodes])
+
+  // Strict-mode recovery when the enter flag was consumed before animation finished.
+  useEffect(() => {
+    if (peekCenterTransitionEnter() === 'from-about') return
+    if (!awaitingEnter.current) return
+
+    awaitingEnter.current = false
+    enterPlayed.current = true
+    layoutReleased.current = true
+    for (const node of nodes) {
+      if (node.type !== 'root') alphaById.current.set(node.id, 1)
+    }
+    unpinNodes(nodes)
+    triggerRepaint()
+  }, [nodes, triggerRepaint])
+
+  useEffect(() => {
+    setCategoryEmergenceItems(
+      nodes
+        .filter(n => n.type === 'category')
+        .map(n => ({
+          id:    n.slug ?? n.id,
+          kind:  'category' as const,
+          label: n.name,
+          color: categoryEmergenceColor(n.slug),
+        })),
+    )
+
+    registerGraphHandlers({
+      retract: () =>
+        animateGraphNodesRetract(
+          nodes,
+          alphaById.current,
+          noopRepaint,
+        ),
+    })
+
+    return () => registerGraphHandlers(null)
+  }, [nodes, registerGraphHandlers, setCategoryEmergenceItems])
+
+  const playGraphEnter = useCallback(() => {
+    if (enterPlayed.current) return
+    enterPlayed.current = true
+    layoutReleased.current = true
+    awaitingEnter.current = false
+
+    pinNodesAtSeed(nodes)
+    for (const node of nodes) {
+      if (node.type !== 'root') alphaById.current.set(node.id, 0)
+    }
+    triggerRepaint()
+
+    const finishEnter = () => {
+      unpinNodes(nodes)
+      zeroVelocities(nodes)
+      triggerRepaint()
+    }
+
+    const fadeTargets = nodes.filter(n => n.type !== 'root').map(n => ({ id: n.id, a: 0 }))
+    if (fadeTargets.length === 0) {
+      finishEnter()
+      return
+    }
+
+    void import('animejs').then(({ animate }) => {
+      animate(fadeTargets, {
+        a:        1,
+        duration: 480,
+        ease:     'outCubic',
+        onUpdate: () => {
+          for (const t of fadeTargets) alphaById.current.set(t.id, t.a)
+          triggerRepaint()
+        },
+        onComplete: finishEnter,
+      })
+    })
+  }, [nodes, triggerRepaint])
 
   // ── Window resize ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -678,7 +812,14 @@ export default function Graph({ nodes, links }: Props) {
 
   // ── Node click with zoom animation ──────────────────────────────────────
   const handleNodeClick = useCallback((node: GraphNode) => {
-    if (!graphRef.current || isNavigating.current) return
+    if (!graphRef.current || isNavigating.current || isTransitioning) return
+
+    if (node.type === 'root') {
+      isNavigating.current = true
+      freezeAllNodes(nodes)
+      transitionToAbout()
+      return
+    }
 
     isNavigating.current = true
     freezeAllNodes(nodes)
@@ -703,7 +844,7 @@ export default function Graph({ nodes, links }: Props) {
     setTimeout(() => {
       router.push(getTargetUrl(node))
     }, 1320)
-  }, [router, nodes])
+  }, [router, nodes, transitionToAbout, isTransitioning])
   
   // ── Cursor ───────────────────────────────────────────────────────────────
   const handleNodeHover = useCallback(() => {
@@ -745,11 +886,31 @@ export default function Graph({ nodes, links }: Props) {
     ctx: CanvasRenderingContext2D,
     globalScale: number,
   ) => {
-    const x         = node.x ?? 0
-    const y         = node.y ?? 0
+    const x = node.x ?? 0
+    const y = node.y ?? 0
+    const alpha = getNodeAlpha(alphaById.current, node)
+
+    ctx.save()
+    ctx.globalAlpha = alpha
+
+    if (node.type === 'root') {
+      const radius = getDisplayRadius(ctx, node, globalScale)
+      const imageUrl = getNodeImageUrl(node)
+      const img = imageUrl ? getCachedImage(imageUrl, triggerRepaint) : null
+      const labelLayout = layoutNodeLabel(ctx, node, globalScale)
+
+      drawProfileCenterNode(ctx, x, y, radius, {
+        img,
+        label: img ? null : node.name,
+        labelFontSize: labelLayout.fontSize,
+        labelFontWeight: labelLayout.fontWeight,
+      })
+      ctx.restore()
+      return
+    }
+
     const color     = getNodeColor(node)
-    const showLabel =
-      node.type === 'root' || node.type === 'category' || node.type === 'page'
+    const showLabel = node.type === 'category' || node.type === 'page'
     const labelLayout = showLabel
       ? layoutNodeLabel(ctx, node, globalScale)
       : null
@@ -784,7 +945,7 @@ export default function Graph({ nodes, links }: Props) {
     // ── Border ring ───────────────────────────────────────────────────
     ctx.beginPath()
     ctx.arc(x, y, radius, 0, 2 * Math.PI)
-    ctx.lineWidth    = node.type === 'root' ? 2.5 : 1
+    ctx.lineWidth    = 1
     ctx.strokeStyle  = img ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.18)'
     ctx.stroke()
 
@@ -796,18 +957,25 @@ export default function Graph({ nodes, links }: Props) {
       ctx.textAlign    = 'center'
       ctx.textBaseline = 'middle'
       drawLabelLines(ctx, lines, x, y, lineHeight, 'rgba(13, 11, 30, 0.8)', shadows)
-      drawLabelLines(
-        ctx, lines, x, y, lineHeight,
-        node.type === 'root' ? '#ffffff' : 'rgba(255,255,255,0.92)',
-      )
+      drawLabelLines(ctx, lines, x, y, lineHeight, 'rgba(255,255,255,0.92)')
     }
+
+    ctx.restore()
   }, [triggerRepaint])
 
   // ── Link color ───────────────────────────────────────────────────────────
   const paintLink = useCallback(
-    (link: { source: GraphNode; target: GraphNode }) =>
-      getLinkColor(link.source as GraphNode),
-    [],
+    (link: { source: GraphNode; target: GraphNode }) => {
+      void imageTick
+      const source = link.source as GraphNode
+      const target = link.target as GraphNode
+      const alpha = Math.min(
+        getNodeAlpha(alphaById.current, source),
+        getNodeAlpha(alphaById.current, target),
+      )
+      return withLinkAlpha(getLinkColor(source), alpha)
+    },
+    [imageTick],
   )
 
   // ── Render ───────────────────────────────────────────────────────────────
@@ -836,7 +1004,7 @@ export default function Graph({ nodes, links }: Props) {
         warmupTicks={WARMUP_TICKS}
         cooldownTicks={120}
         onEngineTick={() => {
-          if (layoutReleased.current) return
+          if (layoutReleased.current || enterPlayed.current || awaitingEnter.current) return
           engineTicks.current += 1
           if (engineTicks.current >= WARMUP_TICKS) {
             unpinNodes(nodes)
@@ -845,7 +1013,7 @@ export default function Graph({ nodes, links }: Props) {
         }}
         onEngineStop={() => {
           if (!forcesReady.current) setupSimulationForces(false)
-          if (!layoutReleased.current) {
+          if (!layoutReleased.current && !enterPlayed.current && !awaitingEnter.current) {
             unpinNodes(nodes)
             layoutReleased.current = true
           }
@@ -853,6 +1021,10 @@ export default function Graph({ nodes, links }: Props) {
             graphRef.current.centerAt(0, 0, 0)
             graphRef.current.zoom(zoomLevel.current, 0)
             setReady(true)
+            if (peekCenterTransitionEnter() === 'from-about') {
+              consumeCenterTransitionEnter()
+              playGraphEnter()
+            }
           }
         }}
       />

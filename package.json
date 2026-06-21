@@ -11,6 +11,7 @@
     "format:notes": "markdownlint-cli2 --fix && prettier --write \"website-slash-blog/**/*.md\""
   },
   "dependencies": {
+    "animejs": "^4.4.1",
     "d3-force": "^3.0.0",
     "date-fns": "^3.6.0",
     "gray-matter": "^4.0.3",

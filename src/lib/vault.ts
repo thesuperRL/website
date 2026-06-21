@@ -225,6 +225,30 @@ export function getRootFile(slug: string): VaultFile | null {
   return getRootFiles().find(f => f.slug === slug) ?? null
 }
 
+/** Read markdown body from a vault-relative path (for embedded notes). */
+export function readVaultMarkdownBody(
+  relativePath: string,
+): { content: string; relativePath: string } | null {
+  const normalized = relativePath.split('/').join(path.sep)
+  const fullPath = path.normalize(path.join(VAULT_PATH, normalized))
+  const vaultRoot = path.normalize(VAULT_PATH + path.sep)
+
+  if (fullPath !== path.normalize(VAULT_PATH) && !fullPath.startsWith(vaultRoot)) {
+    return null
+  }
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    return null
+  }
+  if (!fullPath.endsWith('.md')) return null
+
+  let raw = ''
+  try { raw = fs.readFileSync(fullPath, 'utf-8') } catch { return null }
+
+  const { content } = matter(raw)
+  const vaultRelative = path.relative(VAULT_PATH, fullPath).split(path.sep).join('/')
+  return { content, relativePath: vaultRelative }
+}
+
 // ---------------------------------------------------------------------------
 // Graph builder
 // ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@ const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.svg':  'image/svg+xml',
   '.bmp':  'image/bmp',
+  '.pdf':  'application/pdf',
 }
 
 interface Props {
