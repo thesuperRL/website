@@ -5,8 +5,7 @@ import { useRef, useEffect, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import type { ComponentType, RefObject } from 'react'
 import type { GraphNode, GraphLink, GraphData } from '@/lib/vault'
-import { forceCollide } from 'd3-force'
-import CRLNode from './CRLNode'
+import { forceCollide, forceManyBody } from 'd3-force'
 
 // Resolved node shape inside the d3 simulation.
 interface SimNode { x?: number; y?: number; vx?: number; vy?: number }
@@ -14,11 +13,12 @@ interface SimNode { x?: number; y?: number; vx?: number; vy?: number }
 // Minimal imperative API we use from the graph instance.
 interface GraphInstance {
   d3Force(name: string): {
-    distance(fn: (l: GraphLink) => number): void
-    strength(v: number): void
     links(): Array<{ source: SimNode; target: SimNode }>
   } | undefined
   d3Force(name: string, force: null | object): void
+  zoom(level: number, duration?: number): void
+  centerAt(x: number, y: number, duration?: number): void
+  d3ReheatSimulation(): void
 }
 
 // Props subset we actually pass to the component.
@@ -36,6 +36,7 @@ interface FGProps {
   linkColor: (link: unknown) => string
   linkWidth: (link: unknown) => number
   onEngineStart: () => void
+  onEngineStop: () => void
   cooldownTicks: number
   d3VelocityDecay: number
   nodeRelSize: number
@@ -86,7 +87,29 @@ function paintNode(
   const x = n.x ?? 0
   const y = n.y ?? 0
   if (!isFinite(x) || !isFinite(y)) return
-  if (n.type === 'root') return  // rendered as DOM overlay
+  if (n.type === 'root') {
+    const r = nodeR('root')
+    // Glow
+    const grd = ctx.createRadialGradient(x, y, 0, x, y, r * 2.5)
+    grd.addColorStop(0, 'rgba(124,77,255,0.35)')
+    grd.addColorStop(1, 'rgba(124,77,255,0)')
+    ctx.beginPath()
+    ctx.arc(x, y, r * 2.5, 0, 2 * Math.PI)
+    ctx.fillStyle = grd
+    ctx.fill()
+    // Circle
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, 2 * Math.PI)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill()
+    // Label
+    ctx.font = `bold ${Math.round(r * 0.5)}px Inter, sans-serif`
+    ctx.fillStyle = '#0d0b1e'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('CRL', x, y)
+    return
+  }
   const r = nodeR(n.type)
 
 
@@ -112,7 +135,13 @@ function paintHitArea(node: object, color: string, ctx: CanvasRenderingContext2D
   const x = n.x ?? 0
   const y = n.y ?? 0
   if (!isFinite(x) || !isFinite(y)) return
-  if (n.type === 'root') return  // DOM overlay captures clicks
+  if (n.type === 'root') {
+    ctx.beginPath()
+    ctx.arc(x, y, nodeR('root') + 6, 0, 2 * Math.PI)
+    ctx.fillStyle = color
+    ctx.fill()
+    return
+  }
   ctx.beginPath()
   ctx.arc(x, y, nodeR(n.type) + 6, 0, 2 * Math.PI)
   ctx.fillStyle = color
@@ -127,6 +156,8 @@ export default function Graph({ nodes, links }: GraphData) {
   const router = useRouter()
   const graphRef = useRef<GraphInstance>(null)
   const [dims, setDims] = useState<{ width: number; height: number } | null>(null)
+  // Prevent double-configuration across onEngineStart + useEffect retries.
+  const configuredRef = useRef(false)
 
   useEffect(() => {
     const update = () => setDims({ width: window.innerWidth, height: window.innerHeight })
@@ -135,20 +166,21 @@ export default function Graph({ nodes, links }: GraphData) {
     return () => window.removeEventListener('resize', update)
   }, [])
 
-  // Configure d3 forces once the engine initialises.
-  const handleEngineStart = useCallback(() => {
+  // Configure custom d3 forces.  Must run after react-force-graph-2d has called
+  // forceLink.initialize() so that link.source/target are node objects, not strings.
+  const configure = useCallback(() => {
     const g = graphRef.current
-    if (!g) return
+    if (!g || configuredRef.current) return false
+    const simLinks = g.d3Force('link')?.links()
+    // If links haven't been resolved yet, bail and let the retry handle it.
+    if (!simLinks || simLinks.length === 0) return false
 
-    // Snapshot resolved link endpoints BEFORE removing the built-in link force.
-    const simLinks = g.d3Force('link')?.links() ?? []
+    configuredRef.current = true
 
-    // Remove the default spring force entirely — no bidirectional pull.
+    // Replace default spring with a one-sided cap: pulls connected nodes inward
+    // only when they exceed CAP world units; zero force below that.
     g.d3Force('link', null)
-
-    // One-sided max-length constraint: only pulls nodes inward when they exceed
-    // the cap. Below the cap the link is slack and exerts zero force.
-    const CAP = 560
+    const CAP = 5
     g.d3Force('link-cap', (alpha: number) => {
       for (const { source: s, target: t } of simLinks) {
         const dx = (t.x ?? 0) - (s.x ?? 0)
@@ -162,28 +194,38 @@ export default function Graph({ nodes, links }: GraphData) {
         t.vy = (t.vy ?? 0) - dy * pull
       }
     })
-
-    // Strong charge: every node pushes every other node away.
-    g.d3Force('charge')?.strength(-2400)
-
-    // Remove default centering force; CRL is pinned at (0,0) instead.
+    g.d3Force('charge', forceManyBody().strength(-1200).distanceMin(1))
+    // Remove default center force; CRL is anchored at (0,0) instead.
     g.d3Force('center', null)
-
-    // Hard collision: circles + label text area never touch.
-    g.d3Force('collide', forceCollide((node: unknown) => {
-      const n = node as GraphNode
-      if (n.type === 'root') return 45
-      if (n.type === 'category') return 60
-      return 48
-    }).strength(1).iterations(4))
+    // Collision radius 70: prevents both circle and label overlap.
+    g.d3Force('collide', forceCollide(() => 70).strength(1).iterations(10))
+    // Restart so the new forces take effect immediately.
+    g.d3ReheatSimulation()
+    return true
   }, [])
 
+  // Primary attempt: fires when the engine first starts (ref should be set by now).
+  const handleEngineStart = useCallback(() => { configure() }, [configure])
+
+  // Fallback retries in case the ref or links weren't ready at onEngineStart time.
+  useEffect(() => {
+    if (!dims) return
+    const ts = [50, 150, 400].map(ms => setTimeout(() => { configure() }, ms))
+    return () => ts.forEach(clearTimeout)
+  }, [dims, configure])
+
+  const handleEngineStop = useCallback(() => {
+    const g = graphRef.current
+    if (!g) return
+    g.centerAt(0, 0, 0)
+    g.zoom(1.5, 0)
+  }, [])
 
   const handleNodeClick = useCallback(
     (node: object) => {
       const n = node as GraphNode
-      // Root click handled by the DOM CRL overlay button.
-      if (n.type === 'category' && n.slug) router.push(`/${n.slug}`)
+      if (n.type === 'root') router.push('/about')
+      else if (n.type === 'category' && n.slug) router.push(`/${n.slug}`)
       else if (n.type === 'page' && n.category && n.slug) router.push(`/${n.category}/${n.slug}`)
     },
     [router],
@@ -192,45 +234,28 @@ export default function Graph({ nodes, links }: GraphData) {
   if (!dims) return null
 
   return (
-    <div style={{ width: dims.width, height: dims.height, position: 'relative' }}>
-      <ForceGraph
-        ref={graphRef}
-        graphData={{ nodes, links }}
-        width={dims.width}
-        height={dims.height}
-        backgroundColor={BG}
-        nodeCanvasObject={paintNode}
-        nodeCanvasObjectMode={() => 'replace'}
-        nodePointerAreaPaint={paintHitArea}
-        onNodeClick={handleNodeClick}
-        linkColor={(l: unknown) =>
-          (l as GraphLink).kind === 'wikilink'
-            ? 'rgba(124,77,255,0.55)'
-            : 'rgba(100,100,140,0.3)'
-        }
-        linkWidth={(l: unknown) => ((l as GraphLink).kind === 'wikilink' ? 1.5 : 1)}
-        onEngineStart={handleEngineStart}
-        cooldownTicks={300}
-        d3VelocityDecay={0.35}
-        nodeRelSize={1}
-        enableNodeDrag
-      />
-      {/* DOM CRL overlay — visually identical to the orbit view's center node.
-          pointer-events-none on the wrapper passes canvas clicks through for other nodes. */}
-      <div
-        style={{
-          position: 'absolute',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          pointerEvents: 'none',
-          zIndex: 10,
-        }}
-      >
-        <div style={{ pointerEvents: 'auto' }}>
-          <CRLNode onClick={() => router.push('/about')} />
-        </div>
-      </div>
-    </div>
+    <ForceGraph
+      ref={graphRef}
+      graphData={{ nodes, links }}
+      width={dims.width}
+      height={dims.height}
+      backgroundColor={BG}
+      nodeCanvasObject={paintNode}
+      nodeCanvasObjectMode={() => 'replace'}
+      nodePointerAreaPaint={paintHitArea}
+      onNodeClick={handleNodeClick}
+      linkColor={(l: unknown) =>
+        (l as GraphLink).kind === 'wikilink'
+          ? 'rgba(124,77,255,0.55)'
+          : 'rgba(100,100,140,0.3)'
+      }
+      linkWidth={(l: unknown) => ((l as GraphLink).kind === 'wikilink' ? 1.5 : 1)}
+      onEngineStart={handleEngineStart}
+      onEngineStop={handleEngineStop}
+      cooldownTicks={300}
+      d3VelocityDecay={0.4}
+      nodeRelSize={1}
+      enableNodeDrag
+    />
   )
 }
