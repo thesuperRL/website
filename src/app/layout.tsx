@@ -1,13 +1,9 @@
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
-import Providers from '@/components/Providers'
 
 export const metadata: Metadata = {
-  title: {
-    default: 'Ryan Li',
-    template: '%s · Ryan Li',
-  },
-  description: "Ryan Li's personal website — writing, projects, and ideas.",
+  title: { default: 'CRL', template: '%s · CRL' },
+  description: "Ryan Li's knowledge graph",
 }
 
 export const viewport: Viewport = {
@@ -16,10 +12,8 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark">
-      <body className="antialiased">
-        <Providers>{children}</Providers>
-      </body>
+    <html lang="en">
+      <body className="bg-void-950 text-slate-200 antialiased">{children}</body>
     </html>
   )
 }
