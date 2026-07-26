@@ -1,121 +1,50 @@
-/* ── Syntax highlighting (atom-one-dark via highlight.js) ── */
 @import 'highlight.js/styles/atom-one-dark.css';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* ── CSS custom properties ── */
 :root {
-  --bg-void:        #0d0b1e;
-  --bg-void-light:  #13102a;
-  --text-primary:   #f1f5f9;
-  --text-muted:     #94a3b8;
-  --accent:         #7c3aed;
-  --accent-light:   #a78bfa;
-  --border-subtle:  rgba(255, 255, 255, 0.07);
-}
-
-/* ── Base ── */
-*, *::before, *::after {
-  box-sizing: border-box;
-}
-
-html {
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  --bg-void: #0d0b1e;
 }
 
 body {
-  background-color: var(--bg-void);
-  color: var(--text-primary);
-  min-height: 100dvh;
-  margin: 0;
+  background: var(--bg-void);
+  color: theme('colors.slate.200');
+  font-family: Inter, system-ui, sans-serif;
 }
 
-/* ── Scrollbar ── */
-::-webkit-scrollbar {
-  width: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(139, 92, 246, 0.35);
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(139, 92, 246, 0.6);
-}
-
-/* ── Orbit home page ── */
+/* -------------------------------------------------------------------------
+   Orbit animations
+   counter-spin includes the centering translate so it doesn't fight with
+   the absolute positioning applied per-item.
+   ------------------------------------------------------------------------- */
 @keyframes orbit-spin {
   from { transform: rotate(0deg); }
   to   { transform: rotate(360deg); }
 }
 
-@keyframes orbit-counter-spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(-360deg); }
+@keyframes counter-spin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to   { transform: translate(-50%, -50%) rotate(-360deg); }
 }
 
-.orbit-spin {
-  animation: orbit-spin linear infinite;
+/* -------------------------------------------------------------------------
+   Page enter (used on category / post pages)
+   ------------------------------------------------------------------------- */
+@keyframes page-enter {
+  from { opacity: 0; transform: scale(1.03); }
+  to   { opacity: 1; transform: scale(1); }
 }
 
-.orbit-counter-spin {
-  animation: orbit-counter-spin linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .orbit-spin,
-  .orbit-counter-spin {
-    animation: none;
-  }
-}
-
-@keyframes center-retract-pulse {
-  0%   { opacity: 0; transform: scale(0.6); }
-  40%  { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(0.85); }
-}
-
-/* ── Page enter animation (applied to inner wrappers on each page) ── */
 .page-enter {
-  animation: pageEnter 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: page-enter 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-@keyframes pageEnter {
-  0%   { opacity: 0; transform: scale(1.04); }
-  100% { opacity: 1; transform: scale(1); }
-}
-
-/* ── Prose overrides – make code blocks match the dark theme ── */
-.prose pre {
-  background: rgba(0, 0, 0, 0.35) !important;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 0.5rem;
-}
-
-.prose code:not(pre code) {
-  background: rgba(124, 58, 237, 0.15);
-  color: #c4b5fd;
-  padding: 0.15em 0.4em;
-  border-radius: 0.25rem;
-  font-size: 0.88em;
-  font-weight: 500;
-}
-
-/* ── Tag pill ── */
-.tag-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.15rem 0.6rem;
-  border-radius: 9999px;
-  font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  background: rgba(139, 92, 246, 0.2);
-  color: #c4b5fd;
-  border: 1px solid rgba(139, 92, 246, 0.3);
+/* -------------------------------------------------------------------------
+   Prose overrides (dark theme)
+   ------------------------------------------------------------------------- */
+.prose {
+  --tw-prose-links: theme('colors.violet.400');
+  --tw-prose-quote-borders: theme('colors.violet.600');
 }
