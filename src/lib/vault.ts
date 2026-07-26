@@ -164,26 +164,63 @@ export function buildGraphData(categories: CategoryInfo[]): GraphData {
   const nodes: GraphNode[] = []
   const links: GraphLink[] = []
 
+  // Pre-computed equilibrium positions from server-side d3 simulation (800 ticks,
+  // charge=-1200, cap=150, collision=70). Regenerate when vault structure changes.
+  // New nodes not found here get a geometric fallback near equilibrium.
+  const EQ: Record<string, { x: number; y: number }> = {
+    'cat-arknights':     { x: 2,    y: -189 },
+    'cat-courses':       { x: 263,  y: 0    },
+    'cat-miscellaneous': { x: -3,   y: 188  },
+    'cat-research':      { x: -267, y: 1    },
+    'file-courses-15-251-great-ideas-in-theoretical-computer-science': { x: 381,  y: -156 },
+    'file-courses-21-242-matrix-theory':          { x: 463,  y: 1    },
+    'file-courses-21-269-vector-analysis':        { x: 381,  y: 157  },
+    'file-research-attention-is-all-you-need-copy-2':              { x: -384, y: 158  },
+    'file-research-not-what-youve-signed-up-for':                  { x: -467, y: 3    },
+    'file-research-universal-and-transferable-adversarial-attacks-on-aligned-language-models': { x: -389, y: -154 },
+  }
+
+  // Constraint 4: only CRL is anchored.
   nodes.push({ id: 'crl', name: 'CRL', type: 'root', val: 20, fx: 0, fy: 0 })
 
-  for (const cat of categories) {
+  // Sort alphabetically for a deterministic, stable layout on every build.
+  const sorted = [...categories].sort((a, b) => a.slug.localeCompare(b.slug))
+
+  for (let ci = 0; ci < sorted.length; ci++) {
+    const cat = sorted[ci]
     const catId = `cat-${cat.slug}`
-    nodes.push({ id: catId, name: cat.name, type: 'category', val: 10, slug: cat.slug })
+    // Geometric fallback: distribute categories evenly at r=200 starting from top.
+    const catAngle = (ci / sorted.length) * 2 * Math.PI - Math.PI / 2
+    const fallbackCatX = Math.round(200 * Math.cos(catAngle))
+    const fallbackCatY = Math.round(200 * Math.sin(catAngle))
+    const catPos = EQ[catId] ?? { x: fallbackCatX, y: fallbackCatY }
+
+    nodes.push({
+      id: catId, name: cat.name, type: 'category', val: 10, slug: cat.slug,
+      x: catPos.x, y: catPos.y,
+    })
     links.push({ source: 'crl', target: catId, kind: 'hierarchy' })
 
-    for (const file of cat.files) {
-      if (isHidden(file.frontmatter)) continue
+    const visible = cat.files.filter(f => !isHidden(f.frontmatter))
+    for (let fi = 0; fi < visible.length; fi++) {
+      const file = visible[fi]
       const fileId = `file-${cat.slug}-${file.slug}`
+      // Geometric fallback: fan pages outward from category at 60° step.
+      const pageAngle =
+        visible.length === 1
+          ? catAngle
+          : catAngle + (fi - (visible.length - 1) / 2) * (Math.PI / 3)
+      const fallbackPage = {
+        x: Math.round(catPos.x + 200 * Math.cos(pageAngle)),
+        y: Math.round(catPos.y + 200 * Math.sin(pageAngle)),
+      }
+      const pagePos = EQ[fileId] ?? fallbackPage
       nodes.push({
-        id: fileId,
-        name: file.title,
-        type: 'page',
-        val: 5,
-        slug: file.slug,
-        category: cat.slug,
+        id: fileId, name: file.title, type: 'page', val: 5,
+        slug: file.slug, category: cat.slug,
+        x: pagePos.x, y: pagePos.y,
       })
       links.push({ source: catId, target: fileId, kind: 'hierarchy' })
-
     }
   }
 
