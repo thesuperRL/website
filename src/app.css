@@ -30,6 +30,18 @@ body {
   to   { transform: translate(-50%, -50%) rotate(-360deg); }
 }
 
+/* Orbit nodes fly out of the centre on load. Only a `from` keyframe: the
+   animation runs toward each node's own left/top, so this one rule serves
+   every slot on the ring. The reduced-motion copy is empty, which turns the
+   flight into a no-op without touching the inline animation list. */
+@keyframes orbit-emerge {
+  from { left: 50%; top: 50%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes orbit-emerge {}
+}
+
 /* -------------------------------------------------------------------------
    Page enter (used on category / post pages)
    ------------------------------------------------------------------------- */
