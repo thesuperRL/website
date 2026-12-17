@@ -1,6 +1,7 @@
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import rehypeRaw from 'rehype-raw'
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import rehypeStringify from 'rehype-stringify'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -30,5 +31,30 @@ const processor = unified()
 
 export async function renderMarkdown(content: string): Promise<string> {
   const file = await processor.process(content)
+  return String(file)
+}
+
+// Visitor text from /make-my-graph. Untrusted, so unlike `processor`:
+//  - no allowDangerousHtml / rehypeRaw: raw HTML in the input is dropped.
+//  - rehypeSanitize (GitHub's schema, which already drops javascript: hrefs,
+//    event handlers and style) runs on the markdown-derived tree *before*
+//    KaTeX and highlight.js, which need class and style attributes on their
+//    output; their output comes from trusted code, not the visitor.
+//  - img is removed: visitors cannot upload, and a remote src would hotlink
+//    third-party trackers into everyone's view.
+const GUEST_SCHEMA = { ...defaultSchema, tagNames: defaultSchema.tagNames?.filter((t) => t !== 'img') }
+
+const guestProcessor = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkMath)
+  .use(remarkRehype)
+  .use(rehypeSanitize, GUEST_SCHEMA)
+  .use(rehypeKatex)
+  .use(rehypeHighlight)
+  .use(rehypeStringify)
+
+export async function renderGuestMarkdown(content: string): Promise<string> {
+  const file = await guestProcessor.process(content)
   return String(file)
 }

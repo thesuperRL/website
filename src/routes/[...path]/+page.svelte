@@ -12,7 +12,7 @@
 {#if data.kind === 'category'}
   <main class="min-h-screen p-8 page-enter">
     <a href={data.back} class="text-violet-400 hover:text-violet-300 text-sm mb-8 inline-block">
-      {data.back === '/' ? 'Back to graph' : 'Back'}
+      {data.back === '/graph' ? 'Back to graph' : 'Back'}
     </a>
     <h1 class="text-3xl font-bold text-white mb-8">{data.name}</h1>
     {#if data.subcategories.length === 0 && data.files.length === 0}

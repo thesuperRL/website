@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Ryan Li's personal portfolio website. The homepage renders a full-screen force-directed knowledge graph (`force-graph` + `d3-force`) where the CRL root node is the center and vault categories and pages orbit around it. Clicking nodes routes to category listing or post pages. The `/home` page shows a CSS-animated social-link orbit; its About node leads to `/about`, an academic-homepage-style profile. Content comes from a co-located Obsidian vault (`website-slash-blog/`) with no database or CMS: the SvelteKit app reads `.md` files per request via `src/lib/server/vault.ts`.
+Ryan Li's personal portfolio website. The index (`/`) is an academic-homepage-style profile with corner buttons to the graph and the about page. `/graph` renders a full-screen force-directed knowledge graph (`force-graph` + `d3-force`) where the CRL root node is the center and vault categories and pages orbit around it. Clicking nodes routes to category listing or post pages. The `/about` page shows a CSS-animated social-link orbit; its About node leads back to the profile at `/`. Content comes from a co-located Obsidian vault (`website-slash-blog/`) with no database or CMS: the SvelteKit app reads `.md` files per request via `src/lib/server/vault.ts`.
 
 Stack: SvelteKit 3 (`@sveltejs/adapter-node`), Svelte 5 (runes), Vite 8, TypeScript strict, Tailwind CSS v3, gray-matter, a server-side `unified` markdown pipeline (remark/rehype + KaTeX + highlight.js), d3-force 3, force-graph 1.
 
@@ -30,8 +30,8 @@ src/lib/server/vault.ts      <- only data layer; all vault reads live here
 ### Data Flow
 
 1. `getCategories()` reads the vault as a folder tree: each top-level folder is a `CategoryInfo` whose `children` are its subfolders, recursively, and whose `files` are the notes directly inside it. Every category and file carries its site `url`, which mirrors the folder path.
-2. The homepage `+page.server.ts` calls `buildGraphData(getCategories())`, which returns the hierarchy as structure only: nodes plus parent-to-child links, no positions.
-3. `<Graph>` imports `force-graph` dynamically inside `onMount` (browser-only canvas; the analog of `next/dynamic` with `ssr: false`) and mounts it into a `bind:this` div. It builds the view on screen (contracted or full, see Graph Contraction), seeds it, and settles it with an Obsidian-style force set (link springs, repulsion, centring pull, label-aware collision) described under Graph Layout. The root node is pinned at `fx:0, fy:0`. Clicking root routes to `/home`; clicking any other node calls `goto(node.url)`.
+2. The graph's `src/routes/graph/+page.server.ts` calls `buildGraphData(getCategories())`, which returns the hierarchy as structure only: nodes plus parent-to-child links, no positions.
+3. `<Graph>` imports `force-graph` dynamically inside `onMount` (browser-only canvas; the analog of `next/dynamic` with `ssr: false`) and mounts it into a `bind:this` div. It builds the view on screen (contracted or full, see Graph Contraction), seeds it, and settles it with an Obsidian-style force set (link springs, repulsion, centring pull, label-aware collision) described under Graph Layout. The root node is pinned at `fx:0, fy:0`. Clicking root routes to `/about`; clicking any other node calls `goto(node.url)`.
 4. Every other vault URL goes to the `[...path]` catch-all, whose loader calls `resolvePath()`. A folder path renders a listing (non-empty subfolders first, then visible notes); a folder path plus a note slug renders the note via `preprocessMarkdown()` + `renderMarkdown()`, injected with `{@html}`. Back links climb one folder at a time, and a top-level category's goes to the graph.
 5. Images embedded as `![[file.png]]` in markdown resolve to `/vault-media/...` URLs, served by a rest-parameter route handler with path-traversal protection.
 
@@ -39,19 +39,21 @@ src/lib/server/vault.ts      <- only data layer; all vault reads live here
 
 |Route|File|Notes|
 |---|---|---|
-|`/`|`src/routes/+page.server.ts` / `+page.svelte`|server-rendered per request; vault read every time|
-|`/home`|`src/routes/home/+page.svelte`|renders `<Orbit />`|
-|`/about`|`src/routes/about/+page.server.ts` / `+page.svelte`|profile page; its content (description, TA-ing, courses, hidden publications) is consts at the top of the `.svelte` file; the loader maps course numbers to vault `CMU/Courses` review pages|
+|`/`|`src/routes/+page.server.ts` / `+page.svelte`|index: profile page; its content (description, TA-ing, courses, hidden publications) is consts at the top of the `.svelte` file; the loader maps course numbers to vault `CMU/Courses` review pages. `<CornerLink>`s: "Go to graph" bottom left, "About" bottom right|
+|`/graph`|`src/routes/graph/+page.server.ts` / `+page.svelte`|the graph; server-rendered per request, vault read every time. `<CornerLink>`s: "Make my graph!" bottom left, "Index" bottom right|
+|`/about`|`src/routes/about/+page.svelte`|renders `<Orbit />`. `<CornerLink>` "Index" bottom right|
 |`/[...path]`|`src/routes/[...path]/+page.server.ts` / `+page.svelte`|any vault folder (listing) or note (rendered markdown), at any depth: `/cmu/courses`, `/research/paper-notes/gaussian-splatting`. 404s when `resolvePath` finds nothing|
 |`/vault-media/[...path]`|`src/routes/vault-media/[...path]/+server.ts`|binary asset proxy|
+|`/make-my-graph`|`src/routes/make-my-graph/+page.server.ts` / `+page.svelte`|guest graph (see Guest Graph): vault graph plus visitor nodes from Postgres. `<CornerLink>` "Graph" bottom left; bottom right stays free for the node panel|
+|`/make-my-graph/nodes`, `/make-my-graph/links`|`+server.ts` in each|POST only: create a guest node (returns `id` + one-use `editToken`), link it under a vault category or, for a guest category, under CRL (needs the token)|
 |any error|`src/routes/+error.svelte`|dark-themed status page|
 
-No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`home`, `about`, `vault-media`) outrank the `[...path]` catch-all, and no top-level vault folder slug collides with any of them.
+No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`graph`, `about`, `make-my-graph`, `vault-media`) outrank the `[...path]` catch-all, so a top-level vault folder with one of those slugs would be unreachable. A top-level category's "Back to graph" link goes to `/graph` (`resolvePath`'s `parentUrl`).
 
 ### Server vs. Client Boundary
 
-- **Server-only**: everything under `src/lib/server/` (`vault.ts`, `markdown.ts`) and every `+page.server.ts` / `+server.ts`. SvelteKit fails the build if any of it reaches a browser chunk: a build error naming `fs`, `path`, or `node:` in a client chunk means a value import should have been `import type`.
-- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`, `src/lib/nodeImages.ts`, `src/lib/graphLayout.ts` (type imports only).
+- **Server-only**: everything under `src/lib/server/` (`vault.ts`, `markdown.ts`, `db.ts`, `rateLimit.ts`), `$app/env/private`, and every `+page.server.ts` / `+server.ts`. SvelteKit fails the build if any of it reaches a browser chunk: a build error naming `fs`, `path`, or `node:` in a client chunk means a value import should have been `import type`.
+- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`, `src/lib/nodeImages.ts`, `src/lib/graphLayout.ts` (type imports only), `src/lib/graphPainter.ts` (canvas painters and node colours shared by both graph components).
 - **Components**: all four render on the server and hydrate. `Graph.svelte` keeps the canvas library out of SSR by importing it dynamically inside `onMount`.
 
 No global state store. No context. `Graph.svelte` holds the ForceGraph instance in a plain `let`, plus a `flown` flag so the load animation plays once. Everything else is stateless server rendering.
@@ -63,8 +65,8 @@ No global state store. No context. `Graph.svelte` holds the ForceGraph instance 
 |Path|Purpose|
 |---|---|
 |`src/routes/`|SvelteKit routes: pages, `load` functions, and the media endpoint|
-|`src/lib/components/`|Four components: `Graph`, `Orbit`, `CrlNode`, `LinkCard`|
-|`src/lib/server/`|Server-only modules: `vault.ts` (all vault reads, graph data, preprocessing) and `markdown.ts` (unified pipeline)|
+|`src/lib/components/`|Six components: `Graph`, `GuestGraph`, `Orbit`, `CrlNode`, `LinkCard`, `CornerLink`|
+|`src/lib/server/`|Server-only modules: `vault.ts` (all vault reads, graph data, preprocessing), `markdown.ts` (unified pipelines), `db.ts` (Postgres, guest graph only), `rateLimit.ts`|
 |`src/lib/types.ts`|Shared vault + graph interfaces; imported by both sides|
 |`src/lib/social.ts`|`SocialLink` interface + `socialLinks` array (GitHub, Codeberg, ScottyLabs Forgejo, LinkedIn, Resume). A link's optional `image` is a single-colour SVG drawn as a mask over the node's text colour|
 |`src/lib/nodeImages.ts`|Images for graph nodes that have no frontmatter: `ROOT_IMAGE` (CRL) and `CATEGORY_IMAGES` (keyed by folder path, e.g. `cmu/scottylabs`)|
@@ -167,6 +169,16 @@ A checkbox at the top right ("Contract categories", on by default) switches betw
 
 CRL cannot be dragged. force-graph decides whether a drag may start from `enableNodeDrag` at mousedown, and hover is always known by then on a mouse, so `onNodeHover` turns dragging off while the pointer is over CRL; the gesture pans the view instead. `onNodeDrag`/`onNodeDragEnd` also hold CRL at the origin as a fallback for touch, where hover is not known before the touch starts.
 
+### Guest Graph
+
+`/make-my-graph` lets visitors add nodes. Clicking empty canvas opens a form (name, page or category, optional markdown text for pages, optional author); the node is created at the click point. Its creator then gets "Draw edges": every node it may hang under gets an amber ring (vault categories, plus CRL when the new node is a category) and a click links it there. The one-use `editToken` returned on creation lives only in the page's memory, so nobody (including the creator after a reload) can rewire a node later. The owner prunes in `psql`; deleting from `guest_nodes` cascades to `guest_links`.
+
+- **Data**: `db.ts` sets up the pool and `CREATE TABLE IF NOT EXISTS` on first use, not at startup and not in a hook, so every other page works when `DATABASE_URL` is unset or Postgres is down. `DATABASE_URL` is declared in `src/env.ts` and read from `$app/env/private` (dev loads `.env`; `process.env` does not see it under Vite).
+- **Edges**: stored `guest -> parent` but drawn parent -> child, so `GuestGraph.svelte` flips them when merging into the vault graph. The links endpoint only accepts a vault category currently on the graph, or `crl`, which `createGuestLink` refuses for guest pages so CRL's direct children stay categories. The client skips stored edges whose parent has since gone.
+- **Layout**: full view only; `contract()` would drop sub-categories and the guests hung under them. Forces come from `Graph.svelte`'s module script (`configureForces`, `holdRoot`, `LINK_DISTANCE`), so retuning `/graph` retunes this too. First load uses the same alphaMin warmup; afterwards warmup is off and updates keep settled positions, so a new node or edge animates in instead of the layout jumping.
+- **Untrusted text**: `renderGuestMarkdown` drops raw HTML (no `allowDangerousHtml`, no `rehypeRaw`), runs `rehype-sanitize` (GitHub schema minus `img`) *before* KaTeX and highlight.js so their `class`/`style` output survives, and stores the resulting HTML. The author name is only ever rendered as text. Covered by `tests/guest-markdown.test.ts`.
+- **Rate limit**: 10 POSTs (nodes and links together) per IP per hour, in process memory; IP from Railway's `X-Real-IP`, else `getClientAddress()`. Per-container: move it to Postgres if the service ever scales out.
+
 ### Node Images
 
 Any node can be filled with an image, clipped to its circle with a centre crop and ringed in the node's own colour. Pages take `image:` from their frontmatter; CRL and categories take theirs from `src/lib/nodeImages.ts`, where `CATEGORY_IMAGES` is keyed by folder path (`cmu/scottylabs`), not bare slug, since nested folders can share a name. Values resolve server-side in `buildGraphData`: a value starting with `/` or `http` is used as a URL (files in `static/` live at the site root), anything else is a vault attachment found the same way as `![[name.png]]`, and Obsidian's `"[[name.png]]"` form is accepted. An unresolvable value leaves the node flat. On the client each distinct URL is decoded once; a node paints flat until its image arrives, then requests a repaint by re-setting `nodeCanvasObject` (declared to notify a redraw without a data update, so nothing moves). In the contracted view only top-level categories exist, so a subfolder's image only shows in the full view.
@@ -251,18 +263,23 @@ Used in both `vault-media/[...path]/+server.ts` and `vault.ts`: normalize with `
 
 |File|Role|
 |---|---|
-|`src/routes/+page.server.ts`|Homepage loader; reads the vault and builds graph data|
-|`src/routes/+page.svelte`|Homepage; renders `<Graph nodes links />`|
+|`src/routes/+page.server.ts`|Index (profile) loader; maps course numbers to review pages|
+|`src/routes/graph/+page.server.ts`|Graph loader; reads the vault and builds graph data|
+|`src/routes/graph/+page.svelte`|Graph page; renders `<Graph nodes links />`|
 |`src/routes/[...path]/+page.server.ts`|Vault loader: resolves a folder (listing) or note (preprocess + render markdown to an HTML string)|
-|`src/lib/graphLayout.ts`|Pure graph-view transforms used by `Graph.svelte`: `contract()` and `seedRadial()`|
+|`src/lib/graphLayout.ts`|Pure graph-view transforms used by `Graph.svelte` and `GuestGraph.svelte`: `contract()` and `seedRadial()`|
+|`src/lib/graphPainter.ts`|Node painter, hit area, colours, label measuring and collision radius, shared by both graph components|
+|`src/lib/components/GuestGraph.svelte`|`/make-my-graph`: merges guest nodes into the vault graph, node form, edge drawing, node panel|
+|`src/lib/server/db.ts`|Postgres pool, lazy schema, guest graph reads and writes|
 |`src/routes/vault-media/[...path]/+server.ts`|Serves binary vault assets; path-traversal guard + MIME allowlist|
 |`src/lib/server/vault.ts`|Core data layer; all vault reads, graph data, markdown preprocessing|
 |`src/lib/server/markdown.ts`|unified pipeline; the only place plugin order is decided|
 |`src/lib/types.ts`|`Frontmatter`, `VaultFile`, `CategoryInfo`, `GraphNode`, `GraphLink`, `GraphData`|
 |`src/lib/components/Graph.svelte`|Full interactive force graph; the imperative `force-graph` integration|
-|`src/lib/components/Orbit.svelte`|`/home` CSS-animated orbit (social links + About link)|
+|`src/lib/components/Orbit.svelte`|`/about` CSS-animated orbit (social links + About link to `/`)|
 |`src/lib/components/CrlNode.svelte`|Shared DOM CRL center button; visually replicated on canvas inside `Graph.svelte`|
 |`src/lib/components/LinkCard.svelte`|External-link card with favicon, for `type: link` posts|
+|`src/lib/components/CornerLink.svelte`|Fixed bottom-corner button (graph, about, index, or make icon) linking the top-level pages|
 |`vite.config.ts`|Holds the SvelteKit config (adapter, preprocess). SvelteKit 3 no longer reads `svelte.config.js`|
 |`tailwind.config.ts`|Custom `void` palette, custom animations, typography overrides|
 |`src/app.css`|Global stylesheet: highlight.js + KaTeX CSS, Tailwind, keyframes, prose overrides|
@@ -287,7 +304,8 @@ All synchronous. No caching layer; each call re-reads the filesystem.
 ### `src/lib/server/markdown.ts` Exported API
 
 ```ts
-renderMarkdown(content: string): Promise<string>
+renderMarkdown(content: string): Promise<string>      // trusted vault notes
+renderGuestMarkdown(content: string): Promise<string> // untrusted visitor text, sanitized
 ```
 
 ---
@@ -303,7 +321,7 @@ renderMarkdown(content: string): Promise<string>
 - The vault path is `process.cwd() + '/website-slash-blog'`, so the server must be started from the repo root. Starting `node build` from elsewhere requires replacing that constant with an env-var-derived path read through `$app/env/private`.
 - **Prettier:** `proseWrap: preserve`, `embeddedLanguageFormatting: off` for vault markdown.
 - **VSCode:** install `DavidAnson.vscode-markdownlint`, `esbenp.prettier-vscode`, and the official Svelte extension.
-- **No environment variables** required for local development.
+- **`DATABASE_URL`** (optional): Postgres for `/make-my-graph`, e.g. `postgres://localhost/website_dev` in `.env`; on Railway, the Postgres service's connection string. Everything else needs no environment variables.
 
 ---
 

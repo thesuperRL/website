@@ -49,7 +49,7 @@ export interface GraphNode {
   id: string
   name: string
   type: 'root' | 'category' | 'page'
-  // Where clicking the node goes. The root has none; it always opens /home.
+  // Where clicking the node goes. The root has none; it always opens /about.
   url?: string
   // Links between this node and CRL in the view on screen. Set by the
   // client's radial seed, read by the force that keeps each depth on its ring.
@@ -74,4 +74,26 @@ export interface GraphLink {
 export interface GraphData {
   nodes: GraphNode[]
   links: GraphLink[]
+}
+
+// Visitor-built nodes from /make-my-graph, stored in Postgres (db.ts).
+export interface GuestNode {
+  id: string // UUID, generated server-side
+  name: string // display label, max 60 chars
+  type: 'category' | 'page'
+  text: string | null // sanitized HTML rendered from markdown; null for category nodes
+  author: string | null // optional builder name, max 40 chars; always rendered as plain text
+  created_at: string // ISO-8601
+}
+
+// Stored guest -> parent. Graph links run parent -> child, so the client
+// flips it to parent -> guest when merging into the vault graph.
+export interface GuestLink {
+  source: string // guest node id
+  target: string // vault category node id, e.g. 'cat-/arknights', or 'crl' (guest categories only)
+}
+
+export interface GuestGraph {
+  nodes: GuestNode[]
+  links: GuestLink[]
 }
