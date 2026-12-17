@@ -157,7 +157,7 @@ export type ResolvedPath =
 
 // Maps URL path segments (folder slugs, optionally ending in a note slug) to
 // what they name. `parentUrl` is where a "Back" link should go: the enclosing
-// folder, or the graph at `/` for a top-level category.
+// folder, or the graph at `/graph` for a top-level category.
 export function resolvePath(segments: string[]): ResolvedPath | null {
   let level = getCategories()
   let current: CategoryInfo | null = null
@@ -174,7 +174,7 @@ export function resolvePath(segments: string[]): ResolvedPath | null {
     return file ? { kind: 'file', file, parentUrl: current.url } : null
   }
   if (!current) return null
-  const parentUrl = current.path.length > 1 ? '/' + current.path.slice(0, -1).join('/') : '/'
+  const parentUrl = current.path.length > 1 ? '/' + current.path.slice(0, -1).join('/') : '/graph'
   return { kind: 'category', category: current, parentUrl }
 }
 

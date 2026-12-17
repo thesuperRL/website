@@ -4,7 +4,7 @@ import { adoptedFiles, hasVisiblePages, isHidden, preprocessMarkdown, resolvePat
 import type { PageServerLoad } from './$types'
 
 // Vault URLs mirror the folder tree: /cmu/courses is a category listing and
-// /research/paper-notes/gaussian-splatting is a note. Literal routes (/home,
+// /research/paper-notes/gaussian-splatting is a note. Literal routes (/graph,
 // /about, /vault-media) outrank this catch-all, so it only sees vault paths.
 export const load: PageServerLoad = async ({ params }) => {
   const hit = resolvePath(params.path.split('/'))

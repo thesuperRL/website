@@ -84,7 +84,7 @@
       {/each}
 
       <!-- About node -->
-      <a href="/about" aria-label="About" class={NODE_CLS} style={orbitPos(socialLinks.length)}>
+      <a href="/" aria-label="About" class={NODE_CLS} style={orbitPos(socialLinks.length)}>
         <svg viewBox="0 0 24 24" fill="currentColor" class="w-5 h-5" aria-hidden="true">
           <path d="M12 12c2.7 0 4-1.8 4-4s-1.3-4-4-4-4 1.8-4 4 1.3 4 4 4zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z" />
         </svg>
@@ -102,7 +102,7 @@
     <!-- CRL center: above the ring, pointer-events isolated so ring clicks pass through -->
     <div class="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
       <div class="pointer-events-auto">
-        <CrlNode onclick={() => goto('/')} />
+        <CrlNode onclick={() => goto('/graph')} />
       </div>
     </div>
   </div>
