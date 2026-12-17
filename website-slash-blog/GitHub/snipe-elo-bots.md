@@ -1,0 +1,3 @@
+---
+alias: Snipe Elo Bots
+---
