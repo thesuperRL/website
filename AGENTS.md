@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Ryan Li's personal portfolio website. The homepage renders a full-screen force-directed knowledge graph (`force-graph` + `d3-force`) where the CRL root node is the center and vault categories and pages orbit around it. Clicking nodes routes to category listing or post pages. The `/about` page shows a CSS-animated social-link orbit. Content comes from a co-located Obsidian vault (`website-slash-blog/`) with no database or CMS: the SvelteKit app reads `.md` files per request via `src/lib/server/vault.ts`.
+Ryan Li's personal portfolio website. The homepage renders a full-screen force-directed knowledge graph (`force-graph` + `d3-force`) where the CRL root node is the center and vault categories and pages orbit around it. Clicking nodes routes to category listing or post pages. The `/home` page shows a CSS-animated social-link orbit; its About node leads to `/about`, an academic-homepage-style profile. Content comes from a co-located Obsidian vault (`website-slash-blog/`) with no database or CMS: the SvelteKit app reads `.md` files per request via `src/lib/server/vault.ts`.
 
 Stack: SvelteKit 3 (`@sveltejs/adapter-node`), Svelte 5 (runes), Vite 8, TypeScript strict, Tailwind CSS v3, gray-matter, a server-side `unified` markdown pipeline (remark/rehype + KaTeX + highlight.js), d3-force 3, force-graph 1.
 
@@ -29,33 +29,32 @@ src/lib/server/vault.ts      <- only data layer; all vault reads live here
 
 ### Data Flow
 
-1. `getCategories()` reads vault directories, walks `.md` files recursively, parses frontmatter with gray-matter, slugifies names.
-2. The homepage `+page.server.ts` calls `buildGraphData(getCategories())`; it attaches deterministic seed positions and returns `{ nodes, links }` as the page payload.
-3. `<Graph>` imports `force-graph` dynamically inside `onMount` (browser-only canvas; the analog of `next/dynamic` with `ssr: false`) and mounts it into a `bind:this` div. It then settles the layout with an Obsidian-style force set (link springs, repulsion, centring pull, label-aware collision) described under Graph Layout. The root node is pinned at `fx:0, fy:0`. Clicking root routes to `/about`; clicking category/page calls `goto`.
-4. Category pages iterate the projected `files` array their loader returns and link to post URLs.
-5. Post pages call `getFile()` + `preprocessMarkdown()` + `renderMarkdown()` in `load`, and the page injects the resulting HTML string with `{@html}`.
-6. Images embedded as `![[file.png]]` in markdown resolve to `/vault-media/...` URLs, served by a rest-parameter route handler with path-traversal protection.
+1. `getCategories()` reads the vault as a folder tree: each top-level folder is a `CategoryInfo` whose `children` are its subfolders, recursively, and whose `files` are the notes directly inside it. Every category and file carries its site `url`, which mirrors the folder path.
+2. The homepage `+page.server.ts` calls `buildGraphData(getCategories())`, which returns the hierarchy as structure only: nodes plus parent-to-child links, no positions.
+3. `<Graph>` imports `force-graph` dynamically inside `onMount` (browser-only canvas; the analog of `next/dynamic` with `ssr: false`) and mounts it into a `bind:this` div. It builds the view on screen (contracted or full, see Graph Contraction), seeds it, and settles it with an Obsidian-style force set (link springs, repulsion, centring pull, label-aware collision) described under Graph Layout. The root node is pinned at `fx:0, fy:0`. Clicking root routes to `/home`; clicking any other node calls `goto(node.url)`.
+4. Every other vault URL goes to the `[...path]` catch-all, whose loader calls `resolvePath()`. A folder path renders a listing (non-empty subfolders first, then visible notes); a folder path plus a note slug renders the note via `preprocessMarkdown()` + `renderMarkdown()`, injected with `{@html}`. Back links climb one folder at a time, and a top-level category's goes to the graph.
+5. Images embedded as `![[file.png]]` in markdown resolve to `/vault-media/...` URLs, served by a rest-parameter route handler with path-traversal protection.
 
 ### Route Map
 
 |Route|File|Notes|
 |---|---|---|
 |`/`|`src/routes/+page.server.ts` / `+page.svelte`|server-rendered per request; vault read every time|
-|`/about`|`src/routes/about/+page.svelte`|renders `<Orbit />`|
-|`/[category]`|`src/routes/[category]/+page.server.ts` / `+page.svelte`|404s via `error(404)` when the slug is unknown|
-|`/[category]/[slug]`|`src/routes/[category]/[slug]/+page.server.ts` / `+page.svelte`|renders vault markdown|
+|`/home`|`src/routes/home/+page.svelte`|renders `<Orbit />`|
+|`/about`|`src/routes/about/+page.server.ts` / `+page.svelte`|profile page; its content (description, TA-ing, courses, hidden publications) is consts at the top of the `.svelte` file; the loader maps course numbers to vault `CMU/Courses` review pages|
+|`/[...path]`|`src/routes/[...path]/+page.server.ts` / `+page.svelte`|any vault folder (listing) or note (rendered markdown), at any depth: `/cmu/courses`, `/research/paper-notes/gaussian-splatting`. 404s when `resolvePath` finds nothing|
 |`/vault-media/[...path]`|`src/routes/vault-media/[...path]/+server.ts`|binary asset proxy|
 |any error|`src/routes/+error.svelte`|dark-themed status page|
 
-No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`about`, `vault-media`) outrank the `[category]` parameter, and no vault category slug collides with either.
+No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`home`, `about`, `vault-media`) outrank the `[...path]` catch-all, and no top-level vault folder slug collides with any of them.
 
 ### Server vs. Client Boundary
 
 - **Server-only**: everything under `src/lib/server/` (`vault.ts`, `markdown.ts`) and every `+page.server.ts` / `+server.ts`. SvelteKit fails the build if any of it reaches a browser chunk: a build error naming `fs`, `path`, or `node:` in a client chunk means a value import should have been `import type`.
-- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`.
+- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`, `src/lib/nodeImages.ts`, `src/lib/graphLayout.ts` (type imports only).
 - **Components**: all four render on the server and hydrate. `Graph.svelte` keeps the canvas library out of SSR by importing it dynamically inside `onMount`.
 
-No global state store. No context. `Graph.svelte` holds the ForceGraph instance in a plain `let` plus a `configured` boolean guard; `Orbit.svelte` uses a single `$state(false)` for bio visibility. Everything else is stateless server rendering.
+No global state store. No context. `Graph.svelte` holds the ForceGraph instance in a plain `let`, plus a `flown` flag so the load animation plays once. Everything else is stateless server rendering.
 
 ---
 
@@ -67,11 +66,12 @@ No global state store. No context. `Graph.svelte` holds the ForceGraph instance 
 |`src/lib/components/`|Four components: `Graph`, `Orbit`, `CrlNode`, `LinkCard`|
 |`src/lib/server/`|Server-only modules: `vault.ts` (all vault reads, graph data, preprocessing) and `markdown.ts` (unified pipeline)|
 |`src/lib/types.ts`|Shared vault + graph interfaces; imported by both sides|
-|`src/lib/social.ts`|`SocialLink` interface + `socialLinks` array (GitHub, Codeberg, LinkedIn, Resume)|
+|`src/lib/social.ts`|`SocialLink` interface + `socialLinks` array (GitHub, Codeberg, ScottyLabs Forgejo, LinkedIn, Resume). A link's optional `image` is a single-colour SVG drawn as a mask over the node's text colour|
+|`src/lib/nodeImages.ts`|Images for graph nodes that have no frontmatter: `ROOT_IMAGE` (CRL) and `CATEGORY_IMAGES` (keyed by folder path, e.g. `cmu/scottylabs`)|
 |`src/app.html`|HTML shell; `<body>` classes and `theme-color` live here|
 |`src/app.css`|Global CSS: highlight.js + KaTeX stylesheets, Tailwind directives, keyframes, prose overrides|
-|`website-slash-blog/`|Obsidian vault; top-level subdirectory = category, `.md` file = post|
-|`static/`|Files served verbatim at the site root (`static/images/tartan.png`)|
+|`website-slash-blog/`|Obsidian vault; subdirectory = category (except `images/`, which holds that folder's attachments), `.md` file = post|
+|`static/`|Files served verbatim at the site root. `static/images/` holds the category node images referenced from `src/lib/nodeImages.ts` and the single-colour orbit logos referenced from `src/lib/social.ts`|
 
 ---
 
@@ -83,8 +83,8 @@ npm run build          # Production build -> build/ via adapter-node
 npm run start          # node build (http://localhost:3000)
 npm run preview        # Vite preview of the production client build
 npm run check          # svelte-kit sync && svelte-check: types, a11y, unused CSS
-npm run lint:notes     # markdownlint-cli2 on website-slash-blog/**/*.md
-npm run format:notes   # markdownlint-cli2 --fix then prettier on vault .md files
+npm run lint:notes     # image placement check, then markdownlint-cli2 on website-slash-blog/**/*.md
+npm run format:notes   # move misplaced images, markdownlint-cli2 --fix, then prettier on vault .md files
 ```
 
 `npm run check` is the single static gate; there is no ESLint and no separate `tsc` step. `svelte-kit sync` runs on install via `prepare` and regenerates `.svelte-kit/`; run `npx svelte-kit sync` by hand if an editor complains about `./$types` or `$app/tsconfig` before the first install.
@@ -100,7 +100,7 @@ No pre-commit hooks. Run `npm run check` manually before committing.
 - **Strict mode on**, inherited from `$app/tsconfig` (which also sets `verbatimModuleSyntax` and `isolatedModules`).
 - No enums; use string literal unions: `type NodeType = 'root' | 'category' | 'page'`.
 - Types are co-located with the files that define them, except the shared vault/graph interfaces in `src/lib/types.ts`.
-- **Imports use `#lib/...` with the file extension**: `import { getFile } from '#lib/server/vault.ts'`, `import Graph from '#lib/components/Graph.svelte'`. `#lib/*` is a Node subpath import declared in `package.json`; SvelteKit 3 removed the old `$lib` alias. Extension-less `#lib/foo` does not type-resolve.
+- **Imports use `#lib/...` with the file extension**: `import { resolvePath } from '#lib/server/vault.ts'`, `import Graph from '#lib/components/Graph.svelte'`. `#lib/*` is a Node subpath import declared in `package.json`; SvelteKit 3 removed the old `$lib` alias. Extension-less `#lib/foo` does not type-resolve.
 - `$app/*` imports (`$app/navigation`, `$app/state`) are still SvelteKit-provided and need no declaration.
 
 ### Svelte 5
@@ -130,35 +130,64 @@ No pre-commit hooks. Run `npm run check` manually before committing.
 
 ### Animation Patterns
 
-CSS keyframes only. No JavaScript animation library. The d3 simulation handles physics-based graph node settling.
+No animation library. Page-level motion is CSS keyframes (`orbit-spin`, `counter-spin`, `orbit-emerge`, `page-enter`); the graph's load-time fly-out is a short `requestAnimationFrame` tween in `Graph.svelte`, and the d3 simulation handles physics settling. Both load animations are skipped under `prefers-reduced-motion`.
 
 ### Graph Layout
 
-The layout is settled by the d3 simulation at runtime; no positions are hardcoded. `Graph.svelte` mirrors the four knobs Obsidian's graph view exposes, and every layout change should be made by editing those constants rather than by adding forces:
+The layout is settled by the d3 simulation at runtime; no positions are hardcoded. `Graph.svelte` mirrors the four knobs Obsidian's graph view exposes, plus two for a tree rooted at CRL, and every layout change should be made by editing those constants rather than by adding forces:
 
 |Constant|Obsidian equivalent|Effect|
 |---|---|---|
 |`CENTER_FORCE`|Center force|`forceX(0)` + `forceY(0)` strength, via `CENTER_SCALE`|
 |`REPEL_FORCE`|Repel force|`forceManyBody` strength, via `REPEL_SCALE`|
 |`LINK_FORCE`|Link force|`forceLink` spring stiffness|
-|`LINK_DISTANCE`|Link distance|`forceLink` rest length, in world units|
+|`LINK_DISTANCE`|Link distance|`forceLink` rest length, in world units; also the seed's ring spacing|
+|`DEPTH_FORCE`|(none)|`forceRadial` pulling each *category* toward the ring `depth * LINK_DISTANCE`, so a heavy sub-category is not hauled inside its own parent. Pages are exempt: they must ball up around their category|
+|`ROOT_REPEL`|(none)|CRL's charge multiplier, keeping a clear zone so a nearby cluster's links don't run through CRL's glow|
+
+`DEPTH_FORCE` and `ROOT_REPEL` were chosen by measurement, not by eye (see the Testing section for the dev handle). Above about 0.15, `DEPTH_FORCE` added a crossing in the full view; `ROOT_REPEL = 6` is the smallest multiplier that kept every link outside CRL's glow in both views. CRL is drawn at a constant size on screen (`ROOT_SCREEN_R` = 32px, glow 80px) while the simulation works in world units (`nodeR('root')` = 23 still sets its collision radius), so compare link clearance in screen pixels: world clearance times zoom. When retuning any knob, re-measure crossings, category inversions (a category closer to CRL than its parent), link clearance from CRL, and the furthest node, in both the contracted and full views.
 
 Two deliberate departures from Obsidian:
 
 - The CRL root is pinned at `fx:0, fy:0` (set in `buildGraphData`), and world `(0,0)` is the canvas centre, so the graph stays centred without any camera work. `forceCenter` is explicitly removed: it translates the whole graph so its centre of mass lands on the origin, which fights the pin. `forceX`/`forceY` pull each node toward the origin independently, which does not.
 - `forceCollide` sizes each node to its *label's* half-width, not its dot radius. Labels are drawn centred underneath the dot, so what actually collides is a box about one label wide; a radius big enough to clear that horizontally is what keeps labels readable without spreading the whole graph.
 
-`buildGraphData` emits only seed positions: categories spread evenly on a radius-200 circle, pages ringed at radius 140 around their category. Seeds are deterministic, so the settled layout is identical on every load and between dev and production. Nothing needs regenerating when the vault changes.
+Seed positions come from `seedRadial` in `src/lib/graphLayout.ts`, run on the client for whichever view is on screen. It is a radial tree: every node owns an angular wedge, its children split that wedge, and each node starts at the middle of its wedge on a ring `LINK_DISTANCE * depth` from CRL. Sibling subtrees never share angle, so the seed has no crossing links. That is what keeps the settled graph crossing-free: force layouts do not penalise crossings and never undo one, so the seed decides. Wedges are sized by the square root of a subtree's page count, because a subtree settles into a roughly round cluster whose radius, and so its angular footprint, grows with the square root of its size; linear wedges leave big clusters an oversized sector and the simulation shuffles small clusters into the gap, which is where crossings formed. Seeds are deterministic, so a view settles identically on every load and between dev and production. Nothing needs regenerating when the vault changes.
+
+### Graph Contraction
+
+A checkbox at the top right ("Contract categories", on by default) switches between two views of the same data. Contracted, `contract()` in `src/lib/graphLayout.ts` re-parents every page onto the top-level category above it and drops every category in between, so CRL has one node per subtree and that node keeps the top-level category's label, image, and URL. It is a pure transform on the link tree (pages are always leaves). Every view is built from fresh copies of the server data, because the simulation mutates what it is given, and goes on screen through `show()`, which reruns the same warmup and fly-out as the first load.
+
+### Graph Load Sequence
+
+1. Forces are configured once, *before* the first `graphData()`, so warmup runs under them rather than d3's defaults. force-graph creates its link force at construction and keeps the settings when links are attached.
+2. `show()` sets `d3AlphaMin(0.001)` and hands over the view; `warmupTicks` then settles it synchronously, before the first paint. alphaMin is what ends warmup at convergence: force-graph defaults it to 0, under which alpha never stops anything.
+3. The engine then stops on its first frame and `onEngineStop` fires. That first stop per view resets `d3AlphaMin` to 0 (left on, every drag would stop the engine on the frame it starts, since a drag raises `alphaTarget` but the stop check reads `alpha`) and starts the fly-out: every node except CRL eases from the origin to its settled position over `FLY_OUT_MS`, driven through `fx`/`fy` and released on landing.
+4. Kapsule debounces force-graph's update by 1ms, so positions are not available synchronously after `graphData()`; `onEngineStop` is the reliable "layout is ready" signal.
+
+CRL cannot be dragged. force-graph decides whether a drag may start from `enableNodeDrag` at mousedown, and hover is always known by then on a mouse, so `onNodeHover` turns dragging off while the pointer is over CRL; the gesture pans the view instead. `onNodeDrag`/`onNodeDragEnd` also hold CRL at the origin as a fallback for touch, where hover is not known before the touch starts.
+
+### Node Images
+
+Any node can be filled with an image, clipped to its circle with a centre crop and ringed in the node's own colour. Pages take `image:` from their frontmatter; CRL and categories take theirs from `src/lib/nodeImages.ts`, where `CATEGORY_IMAGES` is keyed by folder path (`cmu/scottylabs`), not bare slug, since nested folders can share a name. Values resolve server-side in `buildGraphData`: a value starting with `/` or `http` is used as a URL (files in `static/` live at the site root), anything else is a vault attachment found the same way as `![[name.png]]`, and Obsidian's `"[[name.png]]"` form is accepted. An unresolvable value leaves the node flat. On the client each distinct URL is decoded once; a node paints flat until its image arrives, then requests a repaint by re-setting `nodeCanvasObject` (declared to notify a redraw without a data update, so nothing moves). In the contracted view only top-level categories exist, so a subfolder's image only shows in the full view.
 
 ### force-graph vs. the React wrapper
 
-`force-graph` is the framework-agnostic library; there is no `onEngineStart` callback (that one is added by `react-force-graph-2d`). `Graph.svelte` triggers its force configuration from `onEngineTick` instead: by the first tick `forceLink.initialize()` has already resolved `link.source`/`link.target` into node objects: with `[50, 150, 400]` ms timeouts as a fallback. `graphData()` is chained **last** so no tick can fire before `onEngineTick` is registered.
+`force-graph` is the framework-agnostic library that `react-force-graph-2d` wraps. It has no `onEngineStart` (that callback is added by the React wrapper); the load sequence above uses `onEngineStop` instead.
 
 ### Adding a New Category
 
-1. Create a subdirectory in `website-slash-blog/`.
-2. The `[category]` route picks it up on the next request; nothing to register.
-3. Nothing else. Layout positions are not hardcoded.
+1. Create a folder anywhere in `website-slash-blog/`; nesting folders nests categories.
+2. The `[...path]` route and the graph pick it up on the next request; nothing to register.
+3. It stays out of the graph and listings until some visible page exists somewhere beneath it (same "reachable by URL, not advertised" rule as hidden pages). Layout positions are not hardcoded.
+
+### Vault Images
+
+Every image a note uses lives in an `images/` folder beside that note, e.g. `Research/Paper Notes/images/Screenshot....png`. Three pieces keep it that way:
+
+- `website-slash-blog/.obsidian/app.json` sets `attachmentFolderPath` to `./images`, so Obsidian saves new pastes there.
+- `scripts/vault-images.ts` (run by `node`; Node 22.18+ strips the types natively) checks placement in `lint:notes` and moves images into place in `format:notes` (`--fix`). An image used from several folders is copied into each; a `COPYFILE_EXCL` copy refuses to overwrite a different file of the same name. Embeds that resolve to no file are reported as `missing`. Embeds are never rewritten: Obsidian and `resolveAttachment` both find a bare `![[name.png]]` wherever it lives.
+- `vault.ts` never treats a folder named `images` as a category, and `resolveAttachment` checks `<noteDir>/images/` first. A real category named "images" is therefore impossible.
 
 ### Vault Frontmatter
 
@@ -168,12 +197,14 @@ Recognized fields:
 |---|---|
 |`alias` / `aliases`|Display name for graph nodes and page titles (priority: `alias` > `aliases[0]` > `title` > filename)|
 |`created` / `date`|Post date (YYYY-MM-DD); falls back to file birthtime|
-|`hide`|`true`/`"true"`/`"yes"`/`"1"` excludes the page from the graph and category listings (the page is still reachable by direct URL)|
+|`hide`|`true`/`"true"`/`"yes"`/`"1"` excludes the page from the graph and category listings (the page is still reachable by direct URL). A note whose body is empty is excluded the same way, unless it is `type: link`|
 |`type`|`"link"` makes the post page render a `<LinkCard>` above the body|
 |`link`|URL used by `type: link` posts|
 |`paper`|URL to source paper PDF (used by paper posts)|
 |`replication`|URL to GitHub replication repo|
 |`status`|Completion status string|
+|`image`|Image painted inside the page's graph node (see Node Images)|
+|`parents`|Extra parents beyond the note's own folder, which still sets its URL. `[[Note]]` names a note (by file name or vault path); a bare entry is a folder path from the vault root (`CMU/Courses`). The graph links the note under each; a folder's listing also shows notes that list it. A link that would close a cycle is dropped, so the hierarchy stays a DAG|
 
 ### Markdown Pipeline
 
@@ -208,7 +239,7 @@ LaTeX is typeset by KaTeX; `katex/dist/katex.min.css` is imported at the top of 
 
 ### Loader Payload Discipline
 
-Whatever a `load` function returns is serialised into the HTML payload. `CategoryInfo.files` carries the full markdown `content` of every post, so `src/routes/[category]/+page.server.ts` projects down to `{ slug, title, date }`. Never return `cat.files` or a `VaultFile` directly from a loader.
+Whatever a `load` function returns is serialised into the HTML payload. Every `VaultFile` carries its note's full markdown `content`, so the `[...path]` listing projects down to `{ url, title, date }` per file and `{ url, name }` per subfolder. Never return `cat.files` or a `VaultFile` directly from a loader.
 
 ### Path Traversal Guard Pattern
 
@@ -222,13 +253,14 @@ Used in both `vault-media/[...path]/+server.ts` and `vault.ts`: normalize with `
 |---|---|
 |`src/routes/+page.server.ts`|Homepage loader; reads the vault and builds graph data|
 |`src/routes/+page.svelte`|Homepage; renders `<Graph nodes links />`|
-|`src/routes/[category]/[slug]/+page.server.ts`|Post loader; preprocess + render markdown to an HTML string|
+|`src/routes/[...path]/+page.server.ts`|Vault loader: resolves a folder (listing) or note (preprocess + render markdown to an HTML string)|
+|`src/lib/graphLayout.ts`|Pure graph-view transforms used by `Graph.svelte`: `contract()` and `seedRadial()`|
 |`src/routes/vault-media/[...path]/+server.ts`|Serves binary vault assets; path-traversal guard + MIME allowlist|
 |`src/lib/server/vault.ts`|Core data layer; all vault reads, graph data, markdown preprocessing|
 |`src/lib/server/markdown.ts`|unified pipeline; the only place plugin order is decided|
 |`src/lib/types.ts`|`Frontmatter`, `VaultFile`, `CategoryInfo`, `GraphNode`, `GraphLink`, `GraphData`|
 |`src/lib/components/Graph.svelte`|Full interactive force graph; the imperative `force-graph` integration|
-|`src/lib/components/Orbit.svelte`|About page CSS-animated orbit (social links + bio toggle)|
+|`src/lib/components/Orbit.svelte`|`/home` CSS-animated orbit (social links + About link)|
 |`src/lib/components/CrlNode.svelte`|Shared DOM CRL center button; visually replicated on canvas inside `Graph.svelte`|
 |`src/lib/components/LinkCard.svelte`|External-link card with favicon, for `type: link` posts|
 |`vite.config.ts`|Holds the SvelteKit config (adapter, preprocess). SvelteKit 3 no longer reads `svelte.config.js`|
@@ -239,10 +271,12 @@ Used in both `vault-media/[...path]/+server.ts` and `vault.ts`: normalize with `
 
 ```ts
 slugify(name: string): string
-isHidden(fm: Frontmatter): boolean
-getCategories(): CategoryInfo[]
-getFile(categorySlug: string, fileSlug: string): VaultFile | null
-buildGraphData(categories: CategoryInfo[]): GraphData
+isHidden(f: VaultFile): boolean
+getCategories(): CategoryInfo[]          // top-level folders, subfolders as `children`
+allFiles(cat: CategoryInfo): VaultFile[] // notes in `cat` and every subfolder, hidden included
+hasVisiblePages(cat: CategoryInfo): boolean
+resolvePath(segments: string[]): ResolvedPath | null // folder or note named by URL segments
+buildGraphData(categories: CategoryInfo[]): GraphData // structure only, no positions
 vaultMediaUrl(vaultRelativePath: string): string
 preprocessMarkdown(content: string, options?: { noteRelativePath?: string }): string
 readVaultMarkdownBody(relativePath: string): { content: string; relativePath: string } | null
@@ -275,7 +309,7 @@ renderMarkdown(content: string): Promise<string>
 
 ## Testing & QA
 
-No automated test framework. QA is static analysis plus manual verification:
+No test framework. QA is static analysis, a few `node:test` files under `tests/` (run with `npm test`; Node strips the TypeScript itself), plus manual verification:
 
 |Tool|Scope|Command|
 |---|---|---|
@@ -284,3 +318,7 @@ No automated test framework. QA is static analysis plus manual verification:
 |markdownlint-cli2|`website-slash-blog/**/*.md`|`npm run lint:notes`|
 
 `npm run check` is the primary correctness gate. For anything touching the graph, the markdown pipeline, or the media route, also run `npm run build && npm run start` and exercise the affected page: `adapter-node` is the path that actually ships, and it is the only check that exercises `process.cwd()` resolving the vault from the built server bundle.
+
+When scripting graph interactions in a headless browser: force-graph finds the node under the cursor from a pointer position it records from `pointermove`/`pointerdown` on its container, and d3-drag v3 binds `mousedown`. A synthetic drag therefore needs both a `PointerEvent` (to the container) and a `MouseEvent` (to the canvas), each constructed with `view: window`. A bare `mousedown` finds no node and silently pans the view, which looks like a drag that moved everything. The canvas gains the `grabbable` class only while a real node drag is live.
+
+In dev, `window.__crlGraph` is the live force-graph instance (guarded by `import.meta.env.DEV`, so it is compiled out of production builds). `__crlGraph.graphData()` gives settled node positions and resolved links, which is how layout changes are measured: count link-segment crossings and the furthest node's distance from CRL before and after. The dev server also serves source modules, so a test can `import('/src/lib/graphLayout.ts')` in the page and push a synthetic tree through `contract`/`seedRadial` and the live forces. Measure in a visible tab: browsers pause `requestAnimationFrame` in background tabs, which freezes the fly-out with every node still at CRL.
