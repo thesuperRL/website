@@ -18,10 +18,12 @@
     { course: '15/18-330 Introduction to Computer Security', terms: [{ label: 'Spring 2027' }] }
   ]
 
-  // Courses taken. A course links to its review automatically when a note
+  // Notable coursework. A course links to its review automatically when a note
   // whose name starts with its number exists under website-slash-blog/CMU/Courses.
   const COURSES: { code: string; name: string }[] = [
+    { code: '15-210', name: 'Parallel and Sequential Data Structures and Algorithms' },
     { code: '15-251', name: 'Great Ideas in Theoretical Computer Science' },
+    { code: '15-330', name: 'Introduction to Computer Security' },
     { code: '21-242', name: 'Matrix Theory' },
     { code: '21-269', name: 'Vector Analysis' }
   ]
@@ -47,7 +49,15 @@
 
 {#snippet links(items: Link[])}
   {#each items as item, i (item.label)}{#if i},{/if}
-    {#if item.href}<a href={item.href} class={LINK}>{item.label}</a>{:else}{item.label}{/if}
+    {#if item.href}
+      {@const external = /^https?:/.test(item.href)}
+      <a
+        href={item.href}
+        class={LINK}
+        target={external ? '_blank' : undefined}
+        rel={external ? 'noreferrer' : undefined}>{item.label}</a
+      >
+    {:else}{item.label}{/if}
   {/each}
 {/snippet}
 
@@ -57,8 +67,34 @@
 
     <section class="flow-root">
       <img src={PROFILE_PHOTO} alt="Ryan Li" class="float-left w-40 rounded-lg mr-6 mb-4" />
-      <!-- Your description goes here. -->
-      <p class="text-slate-500 italic">Description goes here.</p>
+      <div class="space-y-4">
+        <p>
+          Hello! I'm an undergraduate sophomore in the School of Computer Science at Carnegie Mellon University,
+          concentrating in Security and Privacy as well as Machine Learning. I'm interested in where the two meet,
+          such as using AI/ML to improve cybersecurity.
+        </p>
+        <p>
+          I'm currently a Teaching Assistant for
+          <a href="https://www.andrew.cmu.edu/course/18-330/" class={LINK} target="_blank" rel="noreferrer"
+            >15/18-330 Introduction to Computer Security</a
+          >, and was formerly a TA for
+          <a href="https://www.cs.cmu.edu/~15150/" class={LINK} target="_blank" rel="noreferrer"
+            >15-150 Principles of Functional Programming</a
+          >. I also conduct research with
+          <a href="https://lorrie.cranor.org/" class={LINK} target="_blank" rel="noreferrer">Professor Lorrie Cranor</a>
+          at <a href="https://www.cylab.cmu.edu/" class={LINK} target="_blank" rel="noreferrer">CyLab</a> on exactly that
+          intersection of AI and Security, using a variation of ML systems to detect smishing and spam messages. In addition, I run hosting and authentication for
+          university-wide services as the DevOps Tech Lead at
+          <a href="https://scottylabs.org/" class={LINK} target="_blank" rel="noreferrer">ScottyLabs</a>.
+        </p>
+        <p>
+          Away from code, I 3D print upgrades for my dorm and desk, play (and teach others in 98-405!) Arknights, a masterpiece of
+          a strategy game, and push for
+          <a href="https://www.spiritracingsystems.com/" class={LINK} target="_blank" rel="noreferrer">Spirit</a> in CMU's
+          Buggy races.
+        </p>
+        <p>You can find my resume and more <a href="/about" class={LINK}>on my about page</a>.</p>
+      </div>
     </section>
 
     <hr class="my-8 border-void-700" />
@@ -74,7 +110,7 @@
     {/if}
 
     <hr class="my-8 border-void-700" />
-    <h2 class="text-xl font-semibold text-white mb-4">Courses taken</h2>
+    <h2 class="text-xl font-semibold text-white mb-4">Notable Coursework</h2>
     <ul class="list-disc pl-6 space-y-1">
       {#each COURSES as course (course.code)}
         {@const review = data.reviews[course.code]}
