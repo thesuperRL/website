@@ -42,7 +42,7 @@
 </script>
 
 <svelte:head>
-  <title>Ryan Li · CRL</title>
+  <title>Changrui (Ryan) Li · CRL</title>
 </svelte:head>
 
 {#snippet links(items: Link[])}
@@ -53,7 +53,7 @@
 
 <main class="min-h-screen p-8 pb-20 page-enter">
   <div class="max-w-3xl mx-auto text-slate-300 leading-relaxed">
-    <h1 class="text-3xl font-bold text-white mb-8">Ryan Li</h1>
+    <h1 class="text-3xl font-bold text-white mb-8">Changrui (Ryan) Li</h1>
 
     <section class="flow-root">
       <img src={PROFILE_PHOTO} alt="Ryan Li" class="float-left w-40 rounded-lg mr-6 mb-4" />
