@@ -76,7 +76,7 @@ export interface GraphData {
   links: GraphLink[]
 }
 
-// Visitor-built nodes from /make-my-graph, stored in Postgres (db.ts).
+// Visitor-built nodes (spaceships on /graph), stored in Postgres (db.ts).
 export interface GuestNode {
   id: string // UUID, generated server-side
   name: string // display label, max 60 chars

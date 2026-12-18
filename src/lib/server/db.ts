@@ -2,7 +2,7 @@ import postgres from 'postgres'
 import { DATABASE_URL } from '$app/env/private'
 import type { GuestGraph } from '#lib/types.ts'
 
-// Postgres for /make-my-graph only. The pool and tables are set up on first
+// Postgres for /graph's visitor spaceships only. The pool and tables are set up on first
 // use, never at startup, so every other page keeps working when DATABASE_URL
 // is unset or the database is down. A failed setup is retried next call.
 let sql: postgres.Sql | undefined

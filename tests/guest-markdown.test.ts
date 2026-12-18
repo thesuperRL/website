@@ -1,4 +1,4 @@
-// Visitor text on /make-my-graph is untrusted: renderGuestMarkdown must strip
+// Visitor text on /graph's spaceships is untrusted: renderGuestMarkdown must strip
 // script vectors but keep markdown, math and code highlighting.
 // Run: node --test tests/
 import { test } from 'node:test'

@@ -16,14 +16,13 @@
   const DIVE_FADE_FROM = 0.55
   const RISE_FADE_UNTIL = 1 - DIVE_FADE_FROM
 
-  // paintNode plus a dimmed hint under CRL saying where clicking it goes, the
-  // same hint /about shows under CrlNode. Screen-sized like the disc, and kept
-  // within ~50px of CRL's centre, inside the space collision keeps clear at
-  // the default zoom. Here, not in graphPainter: /make-my-graph's CRL does not
-  // navigate. During a dive or rise CRL scales with the camera
-  // (`scale / kRef`) instead of holding its screen size, so the camera visibly
-  // flies into or out of it, and it fades as described above.
-  function paint(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
+  // Vault nodes: paintNode plus a dimmed hint under CRL saying where clicking
+  // it goes, the same hint /about shows under CrlNode. Screen-sized like the
+  // disc, and kept within ~50px of CRL's centre, inside the space collision
+  // keeps clear at the default zoom. During a dive or rise CRL scales with
+  // the camera (`scale / kRef`) instead of holding its screen size, so the
+  // camera visibly flies into or out of it, and it fades as described above.
+  function paintVault(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
     if (n.type !== 'root' || !zoomFx) {
       paintNode(n, ctx, scale)
       if (n.type === 'root') paintHint(n, ctx, scale)
@@ -152,9 +151,6 @@
     n.fx = n.x = 0
     n.fy = n.y = 0
   }
-
-  // GuestGraph.svelte lays out /make-my-graph with the same forces.
-  export { configureForces, holdRoot, LINK_DISTANCE }
 </script>
 
 <script lang="ts">
@@ -163,6 +159,8 @@
   import type { GraphData } from '#lib/types.ts'
   import { contract, seedRadial } from '#lib/graphLayout.ts'
   import { arrival, reducedMotion, zoomStars } from '#lib/starfield.ts'
+  import { isGuest, Ships } from '#lib/ships.svelte.ts'
+  import ShipsUI from '#lib/components/ShipsUI.svelte'
 
   let { nodes, links }: GraphData = $props()
 
@@ -186,13 +184,89 @@
     fromAbout = nav.from?.url.pathname === '/about'
   })
 
+  // Visitors' spaceships, behind the "Show spaceships" toggle. Vault nodes
+  // never move because of them: while ships are shown every vault node is
+  // pinned where it settled, so only the ships answer the forces.
+  // svelte-ignore state_referenced_locally
+  const vaultIds = new Set(nodes.map((n) => n.id))
+  // First parent of every vault node in the full tree, so a ship docked to a
+  // sub-category the contracted view hides is drawn at the category above it.
+  // svelte-ignore state_referenced_locally
+  const vaultParent = new Map<string, string>()
+  // svelte-ignore state_referenced_locally
+  for (const l of links) if (!vaultParent.has(l.target)) vaultParent.set(l.target, l.source)
+  const ships = new Ships(vaultIds, (at) => applyShips(at), (id) => graph?.graphData().nodes.find((n) => n.id === id))
+  // Set when ships are hidden: the vault pins come off at the next engine
+  // stop, once the rebuild without ships has settled (it changes nothing).
+  let unpinOnStop = false
+
+  function paint(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
+    if (isGuest(n.id)) ships.paintShip(n, ctx, scale)
+    else paintVault(n, ctx, scale)
+    ships.paintRing(n, ctx, scale)
+  }
+
+  // Rebuilds the graph data as the vault view on screen plus the ships to
+  // show (none when the toggle is off), reusing every node object so nothing
+  // already on screen moves. A ship new to the screen starts at `at` or next
+  // to its parent; the short warmup (alphaMin, as in show()) then settles
+  // only the ships, the vault being pinned.
+  function applyShips(at?: { id: string; x: number; y: number }) {
+    const g = graph
+    if (!g) return
+    const cur = g.graphData()
+    const vault = cur.nodes.filter((n) => !isGuest(n.id))
+    for (const n of vault) {
+      if (n.type === 'root') continue
+      n.fx = n.x
+      n.fy = n.y
+    }
+    const onScreen = new Map(cur.nodes.map((n) => [n.id, n]))
+    const shown = ships.on ? ships.shown() : { nodes: [], links: [] }
+    const dockedTo = (target: string) => {
+      let id: string | undefined = target
+      while (id && !onScreen.has(id)) id = vaultParent.get(id)
+      return id ?? 'crl'
+    }
+    const guestNodes = shown.nodes.map((s): GraphNode => {
+      const existing = onScreen.get(s.id)
+      if (existing) return existing
+      const parentId = shown.links.find((l) => l.source === s.id)?.target
+      const near = at?.id === s.id ? at : onScreen.get(parentId ? dockedTo(parentId) : 'crl')
+      const jitter = () => (Math.random() - 0.5) * 40
+      return { id: s.id, name: s.name, type: s.type, x: (near?.x ?? 0) + jitter(), y: (near?.y ?? 0) + jitter() }
+    })
+    const guestLinks = shown.links.map((l): GraphLink => ({ source: dockedTo(l.target), target: l.source, kind: 'hierarchy' }))
+    const endpoint = (e: unknown) => (typeof e === 'object' && e ? (e as GraphNode).id : String(e))
+    const vaultLinks = cur.links.filter((l) => !isGuest(endpoint(l.target)))
+    g.d3AlphaMin(0.001)
+    g.graphData({ nodes: [...vault, ...guestNodes], links: [...vaultLinks, ...guestLinks] })
+  }
+
+  async function toggleShips(e: Event) {
+    const box = e.currentTarget as HTMLInputElement
+    if (box.checked) {
+      if (!(await ships.load())) {
+        box.checked = false
+        return
+      }
+      ships.on = true
+    } else {
+      ships.on = false
+      ships.panel = null
+      ships.mode = 'view'
+      unpinOnStop = true
+    }
+    applyShips()
+  }
+
   // Nodes start on top of CRL and ease out to the layout warmup already
   // computed. They are driven through fx/fy as well as x/y, so the positions
   // hold even if a drag reheats the engine mid-flight; the pins are released
   // when the flight lands. Skipped entirely for users who ask for reduced
   // motion, who just see the settled layout.
-  function flyOut(g: ForceGraph<GraphNode, GraphLink>) {
-    if (reducedMotion()) return
+  function flyOut(g: ForceGraph<GraphNode, GraphLink>, landed: () => void) {
+    if (reducedMotion()) return landed()
     const flying = g
       .graphData()
       .nodes.filter((n) => n.type !== 'root')
@@ -213,6 +287,7 @@
         f.n.fx = undefined
         f.n.fy = undefined
       }
+      landed()
     }
     // First step runs now, inside onEngineStop and before this frame paints,
     // so the very first frame on screen already shows every node at CRL.
@@ -227,7 +302,12 @@
   // Category and page nodes carry their own URL from the server, so nesting
   // depth never has to be reconstructed here.
   function handleNodeClick(n: GraphNode) {
-    if (n.type === 'root') diveIntoCrl()
+    if (ships.on && ships.mode === 'linking') {
+      if (ships.canLink(n)) ships.link(n.id)
+      return
+    }
+    if (isGuest(n.id)) ships.openPanel(n)
+    else if (n.type === 'root') diveIntoCrl()
     else if (n.url) goto(n.url)
   }
 
@@ -333,6 +413,20 @@
       .d3VelocityDecay(0.4)
       .enableNodeDrag(true)
       .onNodeClick(handleNodeClick)
+      // With ships shown, empty space launches one (or closes a ship's panel).
+      // One at a time: a launched ship must be docked or destroyed first.
+      .onBackgroundClick((e) => {
+        if (!ships.on || ships.mode !== 'view') return
+        if (ships.panel) {
+          ships.panel = null
+          return
+        }
+        if (ships.pendingId) return
+        const rect = host.getBoundingClientRect()
+        ships.startPlacing(g.screen2GraphCoords(e.clientX - rect.left, e.clientY - rect.top))
+      })
+      .onRenderFramePre(() => ships.framePre(g.graphData().nodes))
+      .onRenderFramePost((ctx) => ships.framePost(g.graphData().nodes, ctx))
       // Dragging is decided at mousedown from force-graph's enableNodeDrag,
       // and hover is always known by then on a mouse, so turning it off while
       // the pointer is over CRL means the root cannot even start a drag (and
@@ -341,31 +435,42 @@
       .onNodeDrag((n) => {
         if (n.type === 'root') holdRoot(n)
       })
-      // Clear fx/fy on release so the simulation resumes for that node.
+      // Clear fx/fy on release so the simulation resumes for that node. While
+      // ships are shown a vault node is re-pinned where it was dropped.
       .onNodeDragEnd((n) => {
         if (n.type === 'root') {
           holdRoot(n)
           return
         }
-        n.fx = undefined
-        n.fy = undefined
+        const pin = ships.on && !isGuest(n.id)
+        n.fx = pin ? n.x : undefined
+        n.fy = pin ? n.y : undefined
       })
       // No camera work here: force-graph already picks a one-time zoom of
       // 4 / cbrt(nodeCount) and leaves it alone once the user scrolls, and CRL
       // is pinned at world (0,0), which is the canvas centre.
       .onEngineStop(() => {
-        if (flown) return
-        flown = true
         // alphaMin has done its job (ending warmup) and must not outlive it.
         // A drag raises alphaTarget, not alpha, and the stop check runs before
         // the tick that would lift alpha back above the minimum, so with it
         // left on every drag stops the engine on the frame it starts: the
         // dragged node follows the cursor and nothing else ever reacts.
         g.d3AlphaMin(0)
+        if (unpinOnStop) {
+          unpinOnStop = false
+          for (const n of g.graphData().nodes) {
+            if (n.type === 'root') continue
+            n.fx = undefined
+            n.fy = undefined
+          }
+        }
+        if (flown) return
+        flown = true
         // Only the first view after arriving rises; a Contract toggle later
-        // flies out as usual.
+        // flies out as usual. A new view starts without ships; they come back
+        // once it has landed, pinned to the new layout.
         if (fromAbout) riseFromCrl(g)
-        else flyOut(g)
+        else flyOut(g, () => ships.on && applyShips())
         fromAbout = false
       })
 
@@ -401,9 +506,21 @@
 
 <div bind:this={host} class="w-screen h-screen overflow-hidden"></div>
 
-<label
-  class="fixed top-4 right-4 z-10 flex items-center gap-2 rounded-lg bg-void-900/80 border border-void-700 px-3 py-2 text-xs text-slate-300 select-none cursor-pointer"
->
-  <input type="checkbox" bind:checked={contracted} class="accent-violet-500" />
-  Contract categories
-</label>
+<div class="fixed top-4 right-4 z-10 flex flex-col items-end gap-2">
+  <label
+    class="flex items-center gap-2 rounded-lg bg-void-900/80 border border-void-700 px-3 py-2 text-xs text-slate-300 select-none cursor-pointer"
+  >
+    <input type="checkbox" bind:checked={contracted} class="accent-violet-500" />
+    Contract categories
+  </label>
+  <!-- Locked while a launched ship still needs docking or destroying, so an
+       unattached ship cannot be left behind. -->
+  <label
+    class="flex items-center gap-2 rounded-lg bg-void-900/80 border border-void-700 px-3 py-2 text-xs text-slate-300 select-none cursor-pointer has-[:disabled]:opacity-60 has-[:disabled]:cursor-not-allowed"
+  >
+    <input type="checkbox" checked={ships.on} disabled={!!ships.pendingId} onchange={toggleShips} class="accent-violet-500" />
+    Show spaceships
+  </label>
+</div>
+
+<ShipsUI {ships} />

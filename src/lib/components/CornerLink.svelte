@@ -1,12 +1,12 @@
 <script lang="ts">
   // Fixed bottom-corner button linking the top-level pages: the index
-  // (profile), the graph, the about orbit, and the guest graph.
+  // (profile), the graph, and the about orbit.
   let {
     href,
     label,
     icon,
     side
-  }: { href: string; label: string; icon: 'graph' | 'about' | 'index' | 'make'; side: 'left' | 'right' } = $props()
+  }: { href: string; label: string; icon: 'graph' | 'about' | 'index'; side: 'left' | 'right' } = $props()
 </script>
 
 <a
@@ -29,12 +29,6 @@
         fill="currentColor"
         d="M12 12c2.7 0 4-1.8 4-4s-1.3-4-4-4-4 1.8-4 4 1.3 4 4 4zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z"
       />
-    {:else if icon === 'make'}
-      <!-- plus in a circle: add a node -->
-      <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 8v8M8 12h8" />
-      </g>
     {:else}
       <path
         fill="none"

@@ -1,10 +1,10 @@
 import type { GraphLink, GraphNode } from '#lib/types.ts'
 import { hash, pixelDisc, SHADE_DARKEN } from '#lib/pixel.ts'
 
-// Canvas painting shared by Graph.svelte (/graph) and GuestGraph.svelte
-// (/make-my-graph), so vault nodes look identical on both. The site is a
-// pixel-art galaxy: pages are twinkling stars, categories are planets, edges
-// are faint dotted trails that a comet runs down from parent to child.
+// Canvas painting for Graph.svelte (/graph); its visitor spaceships are
+// painted by ships.svelte.ts. The site is a pixel-art galaxy: pages are
+// twinkling stars, categories are planets, edges are faint dotted trails that
+// a comet runs down from parent to child.
 
 // Transparent, so the layout's starfield shows through the graph canvas.
 export const BG = 'rgba(0,0,0,0)'

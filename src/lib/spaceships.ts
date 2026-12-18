@@ -1,6 +1,6 @@
 import { hash } from '#lib/pixel.ts'
 
-// Pixel-art spaceships for visitor ("guest") nodes on /make-my-graph.
+// Pixel-art spaceships for visitor ("guest") nodes on /graph.
 //
 // A sprite is `rows` of equal-length strings, top to bottom, nose pointing up;
 // '.' is transparent and every other char is looked up in `palette`. Ships are

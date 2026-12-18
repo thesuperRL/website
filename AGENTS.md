@@ -40,20 +40,20 @@ src/lib/server/vault.ts      <- only data layer; all vault reads live here
 |Route|File|Notes|
 |---|---|---|
 |`/`|`src/routes/+page.server.ts` / `+page.svelte`|index: profile page; its content (description, TA-ing, courses, hidden publications) is consts at the top of the `.svelte` file; the loader maps course numbers to vault `CMU/Courses` review pages. `<CornerLink>`s: "Go to graph" bottom left, "About" bottom right|
-|`/graph`|`src/routes/graph/+page.server.ts` / `+page.svelte`|the graph; server-rendered per request, vault read every time. `<CornerLink>`s: "Make my graph!" bottom left, "Index" bottom right|
+|`/graph`|`src/routes/graph/+page.server.ts` / `+page.svelte`|the graph; server-rendered per request, vault read every time, never touches Postgres. "Show spaceships" toggle (see Guest Graph). `<CornerLink>` "Index" bottom right|
 |`/about`|`src/routes/about/+page.svelte`|renders `<Orbit />`. `<CornerLink>` "Index" bottom right|
 |`/[...path]`|`src/routes/[...path]/+page.server.ts` / `+page.svelte`|any vault folder (listing) or note (rendered markdown), at any depth: `/cmu/courses`, `/research/paper-notes/gaussian-splatting`. 404s when `resolvePath` finds nothing|
 |`/vault-media/[...path]`|`src/routes/vault-media/[...path]/+server.ts`|binary asset proxy|
-|`/make-my-graph`|`src/routes/make-my-graph/+page.server.ts` / `+page.svelte`|guest graph (see Guest Graph): vault graph plus visitor nodes from Postgres. `<CornerLink>` "Graph" bottom left; bottom right stays free for the node panel|
-|`/make-my-graph/nodes`, `/make-my-graph/links`|`+server.ts` in each|POST only: create a guest node (returns `id` + one-use `editToken`), link it under a vault category or, for a guest category, under CRL (needs the token)|
+|`/graph/ships`|`src/routes/graph/ships/+server.ts`|GET the visitor ships (503 when Postgres is unreachable), POST a new one (returns `id` + one-use `editToken`), DELETE one with its token (403 on any mismatch, so ids cannot be probed)|
+|`/graph/ships/links`|`src/routes/graph/ships/links/+server.ts`|POST: dock a ship under a vault category or, for a ship category, under CRL (needs the token)|
 |any error|`src/routes/+error.svelte`|dark-themed status page|
 
-No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`graph`, `about`, `make-my-graph`, `vault-media`) outrank the `[...path]` catch-all, so a top-level vault folder with one of those slugs would be unreachable. Every vault page shows "Back" (to its parent, `resolvePath`'s `parentUrl`) and "Back to graph" side by side; a top-level folder, whose parent is `/graph`, shows only the latter.
+No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`graph`, `about`, `vault-media`) outrank the `[...path]` catch-all, so a top-level vault folder with one of those slugs would be unreachable. Every vault page shows "Back" (to its parent, `resolvePath`'s `parentUrl`) and "Back to graph" side by side; a top-level folder, whose parent is `/graph`, shows only the latter.
 
 ### Server vs. Client Boundary
 
 - **Server-only**: everything under `src/lib/server/` (`vault.ts`, `markdown.ts`, `db.ts`, `rateLimit.ts`), `$app/env/private`, and every `+page.server.ts` / `+server.ts`. SvelteKit fails the build if any of it reaches a browser chunk: a build error naming `fs`, `path`, or `node:` in a client chunk means a value import should have been `import type`.
-- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`, `src/lib/nodeImages.ts`, `src/lib/graphLayout.ts` (type imports only), `src/lib/graphPainter.ts` (canvas painters and node colours shared by both graph components), `src/lib/pixel.ts`, `src/lib/spaceships.ts`, `src/lib/starfield.ts` (browser APIs only inside functions, so all three are safe to import during SSR).
+- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`, `src/lib/nodeImages.ts`, `src/lib/graphLayout.ts` (type imports only), `src/lib/graphPainter.ts` (canvas painters and node colours), `src/lib/pixel.ts`, `src/lib/spaceships.ts`, `src/lib/starfield.ts`, `src/lib/ships.svelte.ts` (browser APIs only inside functions, so all are safe to import during SSR).
 - **Components**: all four render on the server and hydrate. `Graph.svelte` keeps the canvas library out of SSR by importing it dynamically inside `onMount`.
 
 No global state store. No context. `Graph.svelte` holds the ForceGraph instance in a plain `let`, plus a `flown` flag so the load animation plays once. Everything else is stateless server rendering.
@@ -65,7 +65,7 @@ No global state store. No context. `Graph.svelte` holds the ForceGraph instance 
 |Path|Purpose|
 |---|---|
 |`src/routes/`|SvelteKit routes: pages, `load` functions, and the media endpoint|
-|`src/lib/components/`|Seven components: `Graph`, `GuestGraph`, `Orbit`, `CrlNode`, `LinkCard`, `CornerLink`, `Starfield`|
+|`src/lib/components/`|Seven components: `Graph`, `ShipsUI`, `Orbit`, `CrlNode`, `LinkCard`, `CornerLink`, `Starfield`|
 |`src/lib/server/`|Server-only modules: `vault.ts` (all vault reads, graph data, preprocessing), `markdown.ts` (unified pipelines), `db.ts` (Postgres, guest graph only), `rateLimit.ts`|
 |`src/lib/types.ts`|Shared vault + graph interfaces; imported by both sides|
 |`src/lib/social.ts`|`SocialLink` interface + `socialLinks` array (GitHub, Codeberg, ScottyLabs Forgejo, LinkedIn, Research Resume, SWE Resume; the resumes are `static/resume-research.pdf` and `static/resume-swe.pdf`). A link's optional `image` is a single-colour SVG drawn as a mask over the node's text colour|
@@ -142,7 +142,7 @@ The site is a pixel-art galaxy. Text stays in Inter; sprites are pixel art.
 - **Graph canvases are transparent** (`BG` in `graphPainter.ts`) so the starfield shows through, and they set `autoPauseRedraw(false)`: stars twinkle and comets fly while the layout is still.
 - **Vault nodes** (`graphPainter.ts`): pages are four-point pixel stars whose tips twinkle; categories, and pages with an `image:`, are pixel planets (the image shrunk to 14x14 cells, cut to `pixelDisc` and shaded from the upper left). CRL on the graph is a pixel solar system (a shaded sun and two planets circling dotted rings, 32 cells across at 64px); the photo is only `/about`'s sun. Sprites fill exactly `nodeR`, so the collision radius and every tuned force still hold. Sprite pixels are snapped to the device grid (`deviceSpace`), or their edges blur.
 - **Edges** are `linkCanvasObject`s: a faint dotted trail plus a pixel comet running parent -> child. After each run an edge waits a fresh random 1.5-8 s before the next, so comets never fall into a rhythm.
-- **Guest nodes** on `/make-my-graph` are pixel spaceships: 20 presets in `src/lib/spaceships.ts` (bitmaps written as left halves and mirrored), one per node picked by hashing its id. Each sprite is rasterised once into an offscreen canvas and blitted. Covered by `tests/spaceships.test.ts`. Ships drift: a damped random walk within `WANDER_R` (20 world units) of the simulated position, nose turning toward the velocity. The offset is added in `onRenderFramePre` and removed in `onRenderFramePost`, so the d3 tick and drags only ever see the simulated position.
+- **Guest nodes** (visitor spaceships on `/graph`, behind "Show spaceships") are pixel spaceships: 20 presets in `src/lib/spaceships.ts` (bitmaps written as left halves and mirrored), one per node picked by hashing its id. Each sprite is rasterised once into an offscreen canvas and blitted. Covered by `tests/spaceships.test.ts`. Ships drift: a damped random walk within `WANDER_R` (20 world units) of the simulated position, nose turning toward the velocity. The offset is added in `onRenderFramePre` and removed in `onRenderFramePost`, so the d3 tick and drags only ever see the simulated position.
 - **/graph <-> /about**: clicking CRL on `/graph` dives the camera into CRL (`DIVE_ZOOM`, `ZOOM_MS`) with the stars zooming in. CRL grows with the camera (`zoomFx` in `Graph.svelte`) while every other node streams off the screen, then fades out over the dive's last 45%, and `/about`'s sun fades in with its planets already on their orbits (the dive sets `arrival.byDive` in `starfield.ts`, which skips `orbit-emerge`; any other visit still has them emerge from the sun). Clicking the sun on `/about` collapses the planets into it with the stars zooming out; `/graph` then rises out of CRL, which shrinks back from dive size to its normal 64px while fading in, instead of flying out. The rise replaces the fly-out only on arrival from `/about` (`afterNavigate`), back button included.
 - **/about** (`Orbit.svelte`) is a solar system: each link is a pixel planet (the same `pixelDisc`, as SVG paths, 4px art pixels, 12-16 cells across so sizes vary) on its own orbit, with Kepler periods (T proportional to r^1.5). A planet pauses on its orbit while the cursor is within 40px of it, so it can be caught. The whole system scales down to fit small screens.
 
@@ -183,13 +183,15 @@ CRL cannot be dragged. force-graph decides whether a drag may start from `enable
 
 ### Guest Graph
 
-`/make-my-graph` lets visitors add nodes, drawn as pixel spaceships (see Galaxy Theme). Clicking empty canvas opens a form (name, page or category, optional markdown text for pages, optional author); the node is created at the click point. Its creator then gets "Draw edges": every node it may hang under gets an amber ring (vault categories, plus CRL when the new node is a category) and a click links it there. The one-use `editToken` returned on creation lives only in the page's memory, so nobody (including the creator after a reload) can rewire a node later. The owner prunes in `psql`; deleting from `guest_nodes` cascades to `guest_links`.
+Visitors add nodes to `/graph` as pixel spaceships (see Galaxy Theme), behind the "Show spaceships" toggle (off on every visit). Turning it on fetches `GET /graph/ships`; the page load itself never touches Postgres. With ships shown, clicking empty canvas opens a form (name, page or category, optional markdown text for pages, optional author) and launches the ship at the click point. Its creator then gets "Dock": every node it may dock to gets an amber ring (vault categories on screen, plus CRL when the ship is a category) and a click docks it there. One ship at a time: empty-space clicks and the toggle are locked until it is done. The one-use `editToken` returned on creation lives only in the page's memory, so nobody (including the creator after a reload) can rewire a ship later.
 
+- **No unattached ships**: a ship with no edge to a vault node is never drawn (its creator left before docking, or its parent left the vault), except the one being docked. Done on an undocked ship first warns; confirming ("Destroy it") calls `DELETE /graph/ships` and plays a pixel explosion where the ship was. A creator who closes the tab leaves an undocked row in Postgres: hidden, and pruned by hand (rows in `guest_nodes` with no `guest_links` row) from the dashboard's Postgres **Data** tab; deleting a node cascades to its links.
 - **Data**: `db.ts` sets up the pool and `CREATE TABLE IF NOT EXISTS` on first use, not at startup and not in a hook, so every other page works when `DATABASE_URL` is unset or Postgres is down. `DATABASE_URL` is declared in `src/env.ts` and read from `$app/env/private` (dev loads `.env`; `process.env` does not see it under Vite).
-- **Edges**: stored `guest -> parent` but drawn parent -> child, so `GuestGraph.svelte` flips them when merging into the vault graph. The links endpoint only accepts a vault category currently on the graph, or `crl`, which `createGuestLink` refuses for guest pages so CRL's direct children stay categories. The client skips stored edges whose parent has since gone.
-- **Layout**: full view only; `contract()` would drop sub-categories and the guests hung under them. Forces come from `Graph.svelte`'s module script (`configureForces`, `holdRoot`, `LINK_DISTANCE`), so retuning `/graph` retunes this too. First load uses the same alphaMin warmup; afterwards warmup is off and updates keep settled positions, so a new node or edge animates in instead of the layout jumping.
+- **Code**: `src/lib/ships.svelte.ts` (`Ships` class) holds the guest data, launch / dock / destroy flow, drift and explosions; `ShipsUI.svelte` renders its overlays; `Graph.svelte` owns the force-graph instance and calls `applyShips()` to put the shown ships on screen.
+- **Edges**: stored `guest -> parent` but drawn parent -> child, so `applyShips()` flips them. In the contracted view a ship docked to a hidden sub-category is drawn docked to the nearest ancestor on screen. The links endpoint only accepts a vault category on the graph, or `crl`, which `createGuestLink` refuses for guest pages so CRL's direct children stay categories.
+- **Vault nodes never move for ships**: `applyShips()` pins every vault node (`fx`/`fy`) where it settled, reuses every node object, and adds the ships near their parent with the same short alphaMin warmup, so only ships answer the forces. A vault node dragged while ships are shown is re-pinned where it is dropped. Hiding ships removes them and releases the pins at the next engine stop (`unpinOnStop`), after a rebuild that changes nothing. A Contract toggle rebuilds the view without ships; they return, pinned to the new layout, once its fly-out lands.
 - **Untrusted text**: `renderGuestMarkdown` drops raw HTML (no `allowDangerousHtml`, no `rehypeRaw`), runs `rehype-sanitize` (GitHub schema minus `img`) *before* KaTeX and highlight.js so their `class`/`style` output survives, and stores the resulting HTML. The author name is only ever rendered as text. Covered by `tests/guest-markdown.test.ts`.
-- **Rate limit**: 10 POSTs (nodes and links together) per IP per hour, in process memory; IP from Railway's `X-Real-IP`, else `getClientAddress()`. Per-container: move it to Postgres if the service ever scales out.
+- **Rate limit**: 10 writes (ship POSTs, DELETEs and links together) per IP per hour, in process memory; IP from Railway's `X-Real-IP`, else `getClientAddress()`. Per-container: move it to Postgres if the service ever scales out.
 
 ### Node Images
 
@@ -279,13 +281,15 @@ Used in both `vault-media/[...path]/+server.ts` and `vault.ts`: normalize with `
 |`src/routes/graph/+page.server.ts`|Graph loader; reads the vault and builds graph data|
 |`src/routes/graph/+page.svelte`|Graph page; renders `<Graph nodes links />`|
 |`src/routes/[...path]/+page.server.ts`|Vault loader: resolves a folder (listing) or note (preprocess + render markdown to an HTML string)|
-|`src/lib/graphLayout.ts`|Pure graph-view transforms used by `Graph.svelte` and `GuestGraph.svelte`: `contract()` and `seedRadial()`|
-|`src/lib/graphPainter.ts`|Pixel star, planet, and comet-edge painters, hit area, colours, label measuring and collision radius, shared by both graph components|
+|`src/lib/graphLayout.ts`|Pure graph-view transforms used by `Graph.svelte`: `contract()` and `seedRadial()`|
+|`src/lib/graphPainter.ts`|Pixel star, planet, and comet-edge painters, hit area, colours, label measuring and collision radius|
 |`src/lib/starfield.ts`|Starfield zoom state, `zoomStars()`, `ZOOM_MS`, `reducedMotion()`|
 |`src/lib/components/Starfield.svelte`|Layout-level twinkling pixel starfield with infinite zoom|
 |`src/lib/pixel.ts`|`pixelDisc()` planet mask, shade levels, FNV-1a `hash()`|
 |`src/lib/spaceships.ts`|20 pixel spaceship presets, `shipFor(id)`, `paintShip()`|
-|`src/lib/components/GuestGraph.svelte`|`/make-my-graph`: merges guest nodes into the vault graph, node form, edge drawing, node panel|
+|`src/lib/ships.svelte.ts`|`Ships`: visitor spaceships on `/graph` (guest data, launch / dock / destroy, drift, explosions)|
+|`src/lib/components/ShipsUI.svelte`|Spaceship overlays: launch hint, dock / Done bar, toasts, launch form, ship panel|
+|`src/routes/graph/ships/+server.ts`|Ship API: GET list, POST create, DELETE with token|
 |`src/lib/server/db.ts`|Postgres pool, lazy schema, guest graph reads and writes|
 |`src/routes/vault-media/[...path]/+server.ts`|Serves binary vault assets; path-traversal guard + MIME allowlist|
 |`src/lib/server/vault.ts`|Core data layer; all vault reads, graph data, markdown preprocessing|
@@ -337,7 +341,7 @@ renderGuestMarkdown(content: string): Promise<string> // untrusted visitor text,
 - The vault path is `process.cwd() + '/website-slash-blog'`, so the server must be started from the repo root. Starting `node build` from elsewhere requires replacing that constant with an env-var-derived path read through `$app/env/private`.
 - **Prettier:** `proseWrap: preserve`, `embeddedLanguageFormatting: off` for vault markdown.
 - **VSCode:** install `DavidAnson.vscode-markdownlint`, `esbenp.prettier-vscode`, and the official Svelte extension.
-- **`DATABASE_URL`** (optional): Postgres for `/make-my-graph`, e.g. `postgres://localhost/website_dev` in `.env`; on Railway, the Postgres service's connection string. Everything else needs no environment variables.
+- **`DATABASE_URL`** (optional): Postgres for `/graph`'s visitor spaceships, e.g. `postgres://localhost/website_dev` in `.env`; on Railway, the Postgres service's connection string. Everything else needs no environment variables.
 
 ---
 
@@ -346,9 +350,9 @@ renderGuestMarkdown(content: string): Promise<string> // untrusted visitor text,
 Railway project `website` (Hobby plan), environment `production`, both services in `us-east`:
 
 - `web`: this repo, built by Railpack (`npm run build`, `npm start`). Variables: `DATABASE_URL=${{Postgres.DATABASE_URL}}` (private network), `PROTOCOL_HEADER=x-forwarded-proto`, `HOST_HEADER=x-forwarded-host` (so `event.url` is the public `https://` origin behind Railway's proxy).
-- `Postgres`: Railway's Postgres template with a volume. Tables are created on the first `/make-my-graph` request. No public TCP proxy. For pruning, use the dashboard's Postgres **Data** tab. `railway ssh` / `railway connect` authenticate with whichever key `ssh` offers first, and on this machine the agent's `id_ed25519` belongs to a *different* Railway account (ScottyLabs), so check which account answers with a harmless command before running anything over them.
+- `Postgres`: Railway's Postgres template with a volume. Tables are created on the first `/graph/ships` request. No public TCP proxy. For pruning, use the dashboard's Postgres **Data** tab. `railway ssh` / `railway connect` authenticate with whichever key `ssh` offers first, and on this machine the agent's `id_ed25519` belongs to a *different* Railway account (ScottyLabs), so check which account answers with a harmless command before running anything over them.
 
-Deploy with `railway up -s web --ci` from the repo root (it uploads the working tree, honouring `.gitignore`). Railway cannot auto-deploy from Codeberg.
+Pushes to GitHub `thesuperRL/website` `main` deploy automatically (service source set with `railway service source connect --repo thesuperRL/website --branch main --service web`). `railway up -s web --ci` from the repo root still works for an out-of-band deploy of the working tree, uncommitted edits included.
 
 Gotchas:
 

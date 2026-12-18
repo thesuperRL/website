@@ -34,7 +34,7 @@ export async function renderMarkdown(content: string): Promise<string> {
   return String(file)
 }
 
-// Visitor text from /make-my-graph. Untrusted, so unlike `processor`:
+// Visitor text from /graph's spaceships. Untrusted, so unlike `processor`:
 //  - no allowDangerousHtml / rehypeRaw: raw HTML in the input is dropped.
 //  - rehypeSanitize (GitHub's schema, which already drops javascript: hrefs,
 //    event handlers and style) runs on the markdown-derived tree *before*

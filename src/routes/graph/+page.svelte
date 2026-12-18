@@ -14,5 +14,4 @@
   <Graph nodes={data.nodes} links={data.links} />
 </main>
 
-<CornerLink href="/make-my-graph" label="Make my graph!" icon="make" side="left" />
 <CornerLink href="/" label="Index" icon="index" side="right" />

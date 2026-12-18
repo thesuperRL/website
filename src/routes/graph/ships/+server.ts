@@ -1,8 +1,19 @@
 import { json } from '@sveltejs/kit'
-import { createGuestNode, deleteGuestNode } from '#lib/server/db.ts'
+import { createGuestNode, deleteGuestNode, getGuestGraph } from '#lib/server/db.ts'
 import { renderGuestMarkdown } from '#lib/server/markdown.ts'
 import { checkRateLimit, clientIp } from '#lib/server/rateLimit.ts'
 import type { RequestHandler } from './$types'
+
+// Visitor spaceships on /graph. Fetched only when the "Show spaceships"
+// toggle turns on, so the graph page itself never touches Postgres and keeps
+// working when the database is down or DATABASE_URL is unset.
+export const GET: RequestHandler = async () => {
+  try {
+    return json(await getGuestGraph())
+  } catch {
+    return json({ error: 'ships unavailable' }, { status: 503 })
+  }
+}
 
 // Creates a guest node. Returns its id and a one-use edit token; the token is
 // the only thing that lets anyone link the node afterwards.
