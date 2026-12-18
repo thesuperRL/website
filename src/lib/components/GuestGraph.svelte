@@ -3,11 +3,13 @@
   import type ForceGraph from 'force-graph'
   import type { GraphData, GraphLink, GraphNode, GuestGraph, GuestNode } from '#lib/types.ts'
   import { seedRadial } from '#lib/graphLayout.ts'
-  import { BG, images, paintHitArea, paintNode, ROOT_SCREEN_R } from '#lib/graphPainter.ts'
+  import { BG, images, nodeR, paintHitArea, paintLabel, paintLink, paintNode, ROOT_SCREEN_R } from '#lib/graphPainter.ts'
+  import { paintShip, shipFor } from '#lib/spaceships.ts'
+  import { reducedMotion } from '#lib/starfield.ts'
   import { configureForces, holdRoot, LINK_DISTANCE } from '#lib/components/Graph.svelte'
 
-  // Guest nodes are amber so they read apart from the vault; size still
-  // tells a category from a page.
+  // Guest nodes are pixel spaceships, one of the presets picked by id, so a
+  // visitor's node keeps its ship; amber marks the linking UI for them.
   const GUEST_COLOR = '#f59e0b'
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
   const isGuest = (id: string) => UUID.test(id)
@@ -33,6 +35,8 @@
   let pendingToken: string | null = null
   // A guest category may also hang directly under CRL; a page may not.
   let pendingIsCategory = false
+  // Set by a first Done on a node with no edges; the next Done destroys it.
+  let warnUnattached = $state(false)
   let toast: string | null = $state(null)
   let panel: { name: string; author?: string | null; text?: string | null; url?: string; urlLabel?: string } | null =
     $state(null)
@@ -46,21 +50,30 @@
   let modalError = $state('')
   let submitting = $state(false)
 
+  // A guest node counts as attached while it has an edge to a node that is
+  // on the graph right now.
+  const isAttached = (id: string) => localGuest.links.some((l) => l.source === id && vaultIds.has(l.target))
+
   // Vault graph plus guest nodes, full view: contract() would drop every
   // category not directly under CRL, guests linked below them included.
   // Guest edges are stored guest -> category but drawn parent -> child, so
   // they are flipped; an edge to a category that has since left the vault is
-  // skipped (force-graph throws on a link to a missing node). Unlinked guests
-  // get no seed and start wherever d3 puts them.
+  // skipped (force-graph throws on a link to a missing node). Unattached
+  // guest nodes are not shown at all, except the one this visitor is still
+  // placing: one whose creator left before drawing an edge, or whose parent
+  // left the vault, should not be on the graph.
   function merged(): GraphData {
     const nodes: GraphNode[] = [
       ...vault.nodes.map((n) => ({ ...n })),
-      ...localGuest.nodes.map((g): GraphNode => ({ id: g.id, name: g.name, type: g.type }))
+      ...localGuest.nodes
+        .filter((g) => g.id === pendingId || isAttached(g.id))
+        .map((g): GraphNode => ({ id: g.id, name: g.name, type: g.type }))
     ]
+    const shown = new Set(nodes.map((n) => n.id))
     const links: GraphLink[] = [
       ...vault.links.map((l) => ({ ...l })),
       ...localGuest.links
-        .filter((l) => vaultIds.has(l.target))
+        .filter((l) => vaultIds.has(l.target) && shown.has(l.source))
         .map((l): GraphLink => ({ source: l.target, target: l.source, kind: 'hierarchy' }))
     ]
     return seedRadial({ nodes, links }, LINK_DISTANCE)
@@ -86,8 +99,81 @@
   const canLink = (n: GraphNode) =>
     (n.type === 'category' && !isGuest(n.id)) || (n.type === 'root' && pendingIsCategory)
 
+  // Ships drift: each guest node random-walks within WANDER_R (world units)
+  // of where the simulation put it, nose turning toward where it is heading.
+  // The walk is an offset added to the simulated position just before each
+  // frame paints and taken off again right after it, so links, labels and
+  // the ship move together while the d3 tick, drags and the layout only ever
+  // see the simulated position.
+  const WANDER_R = 20
+  const WANDER_PUSH = 50 // random acceleration, world units / s^2
+  const WANDER_PULL = 0.8 // spring back toward the simulated position, / s^2
+  const WANDER_DRAG = 0.8 // velocity lost per second
+  const TURN_RATE = 3 // how fast the nose swings to the heading, / s
+  const drift = new Map<string, { ox: number; oy: number; vx: number; vy: number; heading: number }>()
+  // Whether this frame's offsets are currently applied (and must come off).
+  let shifted = false
+  let lastFrame = 0
+
+  function wander() {
+    const now = performance.now()
+    const dt = Math.min(0.05, (now - lastFrame) / 1000)
+    lastFrame = now
+    if (!graph || !dt || reducedMotion()) return
+    for (const n of graph.graphData().nodes) {
+      if (!isGuest(n.id) || n.x === undefined || n.y === undefined) continue
+      let d = drift.get(n.id)
+      if (!d) drift.set(n.id, (d = { ox: 0, oy: 0, vx: 0, vy: 0, heading: 0 }))
+      // A dragged (pinned) ship holds still and restarts from its new spot.
+      if (n.fx !== undefined && n.fx !== null) {
+        d.ox = d.oy = d.vx = d.vy = 0
+        continue
+      }
+      d.vx += ((Math.random() * 2 - 1) * WANDER_PUSH - d.ox * WANDER_PULL - d.vx * WANDER_DRAG) * dt
+      d.vy += ((Math.random() * 2 - 1) * WANDER_PUSH - d.oy * WANDER_PULL - d.vy * WANDER_DRAG) * dt
+      d.ox += d.vx * dt
+      d.oy += d.vy * dt
+      const off = Math.hypot(d.ox, d.oy)
+      if (off > WANDER_R) {
+        d.ox *= WANDER_R / off
+        d.oy *= WANDER_R / off
+      }
+      // Turn the nose (drawn pointing up) toward the velocity, by the
+      // shortest way round; a ship barely moving keeps its heading.
+      if (Math.hypot(d.vx, d.vy) > 0.3) {
+        const target = Math.atan2(d.vy, d.vx) + Math.PI / 2
+        const turn = Math.atan2(Math.sin(target - d.heading), Math.cos(target - d.heading))
+        d.heading += turn * Math.min(1, TURN_RATE * dt)
+      }
+      n.x += d.ox
+      n.y += d.oy
+    }
+    shifted = true
+  }
+
+  function unshift() {
+    if (!shifted || !graph) return
+    shifted = false
+    for (const n of graph.graphData().nodes) {
+      const d = drift.get(n.id)
+      if (!d || n.x === undefined || n.y === undefined) continue
+      n.x -= d.ox
+      n.y -= d.oy
+    }
+  }
+
   function paint(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
-    paintNode(n, ctx, scale, isGuest(n.id) ? GUEST_COLOR : undefined)
+    if (isGuest(n.id)) {
+      // A little larger than a vault node of the same type: a ship's
+      // silhouette has gaps a disc does not.
+      const r = nodeR(n.type) + 3
+      ctx.save()
+      ctx.translate(n.x ?? 0, n.y ?? 0)
+      ctx.rotate(drift.get(n.id)?.heading ?? 0)
+      paintShip(ctx, shipFor(n.id), 0, 0, 2 * r)
+      ctx.restore()
+      paintLabel(n, ctx, scale, r)
+    } else paintNode(n, ctx, scale)
     // While linking, ring every node the new one can hang under. CRL is drawn
     // at a constant screen size, so its ring is too.
     if (mode === 'linking' && canLink(n)) {
@@ -130,6 +216,7 @@
       return
     }
     localGuest.links = [...localGuest.links, { source, target }]
+    warnUnattached = false
     update()
   }
 
@@ -159,15 +246,80 @@
     pendingId = id
     pendingToken = editToken
     pendingIsCategory = type === 'category'
+    warnUnattached = false
     mode = 'view'
     modalName = modalText = modalAuthor = modalError = ''
     update({ id, ...placeAt })
   }
 
-  function finish() {
+  // Done. A node may not stay unattached: the first Done only warns, and a
+  // second one destroys it, with a little explosion where its ship was.
+  async function finish() {
+    if (pendingId && pendingToken && !isAttached(pendingId)) {
+      if (!warnUnattached) {
+        warnUnattached = true
+        return
+      }
+      const id = pendingId
+      const res = await fetch('/make-my-graph/nodes', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, editToken: pendingToken })
+      }).catch(() => null)
+      if (!res?.ok) {
+        flash(res?.status === 429 ? 'Too many submissions, try again later' : 'Could not destroy that node')
+        return
+      }
+      // Where the ship is drawn: its simulated position plus its drift.
+      const n = graph?.graphData().nodes.find((x) => x.id === id)
+      const d = drift.get(id)
+      if (n && !reducedMotion()) explode((n.x ?? 0) + (d?.ox ?? 0), (n.y ?? 0) + (d?.oy ?? 0))
+      localGuest.nodes = localGuest.nodes.filter((g) => g.id !== id)
+      drift.delete(id)
+    }
     pendingId = null
     pendingToken = null
+    warnUnattached = false
     mode = 'view'
+    update()
+  }
+
+  // A pixel explosion: a white flash, then sparks flying out and cooling
+  // from white through yellow to red as they fade. Painted in world units
+  // after the nodes (onRenderFramePost), so it sits over the graph.
+  const EXPLOSION_MS = 900
+  const SPARK_COLORS = ['#ffffff', '#fff7c2', '#ffd24d', '#ff9f1c', '#ef4444']
+  let explosions: { x: number; y: number; start: number; sparks: { a: number; reach: number; size: number }[] }[] = []
+
+  function explode(x: number, y: number) {
+    const sparks = Array.from({ length: 18 }, () => ({
+      a: Math.random() * 2 * Math.PI,
+      reach: 18 + Math.random() * 26,
+      size: 2 + Math.floor(Math.random() * 3)
+    }))
+    explosions.push({ x, y, start: performance.now(), sparks })
+  }
+
+  function paintExplosions(ctx: CanvasRenderingContext2D) {
+    const now = performance.now()
+    explosions = explosions.filter((e) => now - e.start < EXPLOSION_MS)
+    for (const e of explosions) {
+      const t = (now - e.start) / EXPLOSION_MS
+      ctx.save()
+      if (t < 0.15) {
+        const r = 12 * (t / 0.15)
+        ctx.globalAlpha = 1 - t / 0.15
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(e.x - r, e.y - r, 2 * r, 2 * r)
+      }
+      ctx.globalAlpha = 1 - t
+      ctx.fillStyle = SPARK_COLORS[Math.min(SPARK_COLORS.length - 1, Math.floor(t * SPARK_COLORS.length))]
+      const out = 1 - (1 - t) ** 2
+      for (const s of e.sparks) {
+        ctx.fillRect(e.x + Math.cos(s.a) * s.reach * out - s.size / 2, e.y + Math.sin(s.a) * s.reach * out - s.size / 2, s.size, s.size)
+      }
+      ctx.restore()
+    }
   }
 
   onMount(async () => {
@@ -194,9 +346,14 @@
       .nodeCanvasObjectMode(() => 'replace')
       .nodeCanvasObject(paint)
       .nodePointerAreaPaint(paintHitArea)
-      .linkColor((l) => {
-        const t = l.target as unknown as GraphNode | string
-        return isGuest(typeof t === 'string' ? t : t.id) ? 'rgba(245,158,11,0.45)' : 'rgba(100,100,140,0.3)'
+      // Same comet edges as /graph, and the same every-frame repaint.
+      .linkCanvasObjectMode(() => 'replace')
+      .linkCanvasObject(paintLink)
+      .autoPauseRedraw(false)
+      .onRenderFramePre(wander)
+      .onRenderFramePost((ctx) => {
+        unshift()
+        paintExplosions(ctx)
       })
       .warmupTicks(1000)
       .cooldownTicks(300)
@@ -277,13 +434,23 @@
       <button onclick={() => (mode = 'view')} class="rounded bg-void-800 border border-void-700 px-2 py-1 hover:border-violet-500">
         Stop
       </button>
+    {:else if warnUnattached}
+      <span class="text-red-400">Unattached ships get destroyed. Draw an edge, or confirm to destroy yours.</span>
+      <button onclick={() => (mode = 'linking')} class="rounded bg-void-800 border border-void-700 px-2 py-1 hover:border-violet-500">
+        Draw edges
+      </button>
     {:else}
       <span>Your node is on the graph</span>
       <button onclick={() => (mode = 'linking')} class="rounded bg-void-800 border border-void-700 px-2 py-1 hover:border-violet-500">
         Draw edges
       </button>
     {/if}
-    <button onclick={finish} class="rounded bg-void-800 border border-void-700 px-2 py-1 hover:border-violet-500">Done</button>
+    <button
+      onclick={finish}
+      class="rounded bg-void-800 border px-2 py-1 {warnUnattached ? 'border-red-500 text-red-300 hover:border-red-400' : 'border-void-700 hover:border-violet-500'}"
+    >
+      {warnUnattached ? 'Destroy it' : 'Done'}
+    </button>
   </div>
 {/if}
 

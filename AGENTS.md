@@ -48,12 +48,12 @@ src/lib/server/vault.ts      <- only data layer; all vault reads live here
 |`/make-my-graph/nodes`, `/make-my-graph/links`|`+server.ts` in each|POST only: create a guest node (returns `id` + one-use `editToken`), link it under a vault category or, for a guest category, under CRL (needs the token)|
 |any error|`src/routes/+error.svelte`|dark-themed status page|
 
-No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`graph`, `about`, `make-my-graph`, `vault-media`) outrank the `[...path]` catch-all, so a top-level vault folder with one of those slugs would be unreachable. A top-level category's "Back to graph" link goes to `/graph` (`resolvePath`'s `parentUrl`).
+No route exports `prerender` or `ssr`. That is deliberate: under `adapter-node` the vault must be re-read on every request (parity with the old `export const dynamic = 'force-dynamic'`). Literal segments (`graph`, `about`, `make-my-graph`, `vault-media`) outrank the `[...path]` catch-all, so a top-level vault folder with one of those slugs would be unreachable. Every vault page shows "Back" (to its parent, `resolvePath`'s `parentUrl`) and "Back to graph" side by side; a top-level folder, whose parent is `/graph`, shows only the latter.
 
 ### Server vs. Client Boundary
 
 - **Server-only**: everything under `src/lib/server/` (`vault.ts`, `markdown.ts`, `db.ts`, `rateLimit.ts`), `$app/env/private`, and every `+page.server.ts` / `+server.ts`. SvelteKit fails the build if any of it reaches a browser chunk: a build error naming `fs`, `path`, or `node:` in a client chunk means a value import should have been `import type`.
-- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`, `src/lib/nodeImages.ts`, `src/lib/graphLayout.ts` (type imports only), `src/lib/graphPainter.ts` (canvas painters and node colours shared by both graph components).
+- **Universal**: `src/lib/types.ts` (no imports at all), `src/lib/social.ts`, `src/lib/nodeImages.ts`, `src/lib/graphLayout.ts` (type imports only), `src/lib/graphPainter.ts` (canvas painters and node colours shared by both graph components), `src/lib/pixel.ts`, `src/lib/spaceships.ts`, `src/lib/starfield.ts` (browser APIs only inside functions, so all three are safe to import during SSR).
 - **Components**: all four render on the server and hydrate. `Graph.svelte` keeps the canvas library out of SSR by importing it dynamically inside `onMount`.
 
 No global state store. No context. `Graph.svelte` holds the ForceGraph instance in a plain `let`, plus a `flown` flag so the load animation plays once. Everything else is stateless server rendering.
@@ -65,11 +65,11 @@ No global state store. No context. `Graph.svelte` holds the ForceGraph instance 
 |Path|Purpose|
 |---|---|
 |`src/routes/`|SvelteKit routes: pages, `load` functions, and the media endpoint|
-|`src/lib/components/`|Six components: `Graph`, `GuestGraph`, `Orbit`, `CrlNode`, `LinkCard`, `CornerLink`|
+|`src/lib/components/`|Seven components: `Graph`, `GuestGraph`, `Orbit`, `CrlNode`, `LinkCard`, `CornerLink`, `Starfield`|
 |`src/lib/server/`|Server-only modules: `vault.ts` (all vault reads, graph data, preprocessing), `markdown.ts` (unified pipelines), `db.ts` (Postgres, guest graph only), `rateLimit.ts`|
 |`src/lib/types.ts`|Shared vault + graph interfaces; imported by both sides|
-|`src/lib/social.ts`|`SocialLink` interface + `socialLinks` array (GitHub, Codeberg, ScottyLabs Forgejo, LinkedIn, Resume). A link's optional `image` is a single-colour SVG drawn as a mask over the node's text colour|
-|`src/lib/nodeImages.ts`|Images for graph nodes that have no frontmatter: `ROOT_IMAGE` (CRL) and `CATEGORY_IMAGES` (keyed by folder path, e.g. `cmu/scottylabs`). `PROFILE_PHOTO` (`static/images/pfp.jpg`) is the index page portrait, `ROOT_IMAGE`, and the photo inside `CrlNode`|
+|`src/lib/social.ts`|`SocialLink` interface + `socialLinks` array (GitHub, Codeberg, ScottyLabs Forgejo, LinkedIn, Research Resume, SWE Resume; the resumes are `static/resume-research.pdf` and `static/resume-swe.pdf`). A link's optional `image` is a single-colour SVG drawn as a mask over the node's text colour|
+|`src/lib/nodeImages.ts`|Images for graph nodes that have no frontmatter: `ROOT_IMAGE` (CRL; unset on purpose, so the graph's CRL is the pixel solar system) and `CATEGORY_IMAGES` (keyed by folder path, e.g. `cmu/scottylabs`). `PROFILE_PHOTO` (`static/images/pfp.jpg`) is the index page portrait and the photo inside `CrlNode` (the `/about` sun)|
 |`src/app.html`|HTML shell; `<body>` classes and `theme-color` live here|
 |`src/app.css`|Global CSS: highlight.js + KaTeX stylesheets, Tailwind directives, keyframes, prose overrides|
 |`website-slash-blog/`|Obsidian vault; subdirectory = category (except `images/`, which holds that folder's attachments), `.md` file = post|
@@ -115,7 +115,7 @@ No pre-commit hooks. Run `npm run check` manually before committing.
 
 ### Styling
 
-- **Tailwind CSS v3.** Custom `void` palette (`void-50` through `void-950`) for the dark theme. Background `void-950 = #0d0b1e`.
+- **Tailwind CSS v3.** Custom `void` palette (`void-50` through `void-950`) for the dark theme. Background `void-950 = #05071a` (dark navy). The Tailwind config is not hot-reloaded: restart the dev server after editing it.
 - `@tailwindcss/typography` powers `prose prose-invert` on all markdown content pages.
 - `tailwind.config.ts` imports the typography plugin as ESM (`import typography from ...`); `require()` does not work under `"type": "module"`.
 - `content` is a single glob: `./src/**/*.{html,js,svelte,ts}`.
@@ -132,7 +132,19 @@ No pre-commit hooks. Run `npm run check` manually before committing.
 
 ### Animation Patterns
 
-No animation library. Page-level motion is CSS keyframes (`orbit-spin`, `counter-spin`, `orbit-emerge`, `page-enter`); the graph's load-time fly-out is a short `requestAnimationFrame` tween in `Graph.svelte`, and the d3 simulation handles physics settling. Both load animations are skipped under `prefers-reduced-motion`.
+No animation library. Page-level motion is CSS keyframes (`orbit-spin`, `counter-spin`, `orbit-emerge`, `page-enter`); the graph's load-time fly-out, the /graph <-> /about zoom, and the starfield are `requestAnimationFrame` loops, and the d3 simulation handles physics settling. All of them are skipped under `prefers-reduced-motion` (`reducedMotion()` in `src/lib/starfield.ts`): the starfield is drawn once, still, and the transitions become plain navigations.
+
+### Galaxy Theme
+
+The site is a pixel-art galaxy. Text stays in Inter; sprites are pixel art.
+
+- **Starfield** (`Starfield.svelte`, mounted in `+layout.svelte` so it survives navigation): a fixed `-z-10`, `pointer-events-none` canvas drawn at half resolution and scaled up with `image-rendering: pixelated`. Stars are seeded (same sky every load) and twinkle. It zooms infinitely: three layers each scale through 4x over one zoom unit and fade in and out, so every integer of `starfield.zoom` looks identical and a transition can stop anywhere. Pages call `zoomStars(delta, ms)`.
+- **Graph canvases are transparent** (`BG` in `graphPainter.ts`) so the starfield shows through, and they set `autoPauseRedraw(false)`: stars twinkle and comets fly while the layout is still.
+- **Vault nodes** (`graphPainter.ts`): pages are four-point pixel stars whose tips twinkle; categories, and pages with an `image:`, are pixel planets (the image shrunk to 14x14 cells, cut to `pixelDisc` and shaded from the upper left). CRL on the graph is a pixel solar system (a shaded sun and two planets circling dotted rings, 32 cells across at 64px); the photo is only `/about`'s sun. Sprites fill exactly `nodeR`, so the collision radius and every tuned force still hold. Sprite pixels are snapped to the device grid (`deviceSpace`), or their edges blur.
+- **Edges** are `linkCanvasObject`s: a faint dotted trail plus a pixel comet running parent -> child. After each run an edge waits a fresh random 1.5-8 s before the next, so comets never fall into a rhythm.
+- **Guest nodes** on `/make-my-graph` are pixel spaceships: 20 presets in `src/lib/spaceships.ts` (bitmaps written as left halves and mirrored), one per node picked by hashing its id. Each sprite is rasterised once into an offscreen canvas and blitted. Covered by `tests/spaceships.test.ts`. Ships drift: a damped random walk within `WANDER_R` (20 world units) of the simulated position, nose turning toward the velocity. The offset is added in `onRenderFramePre` and removed in `onRenderFramePost`, so the d3 tick and drags only ever see the simulated position.
+- **/graph <-> /about**: clicking CRL on `/graph` dives the camera into CRL (`DIVE_ZOOM`, `ZOOM_MS`) with the stars zooming in. CRL grows with the camera (`zoomFx` in `Graph.svelte`) while every other node streams off the screen, then fades out over the dive's last 45%, and `/about`'s sun fades in with its planets already on their orbits (the dive sets `arrival.byDive` in `starfield.ts`, which skips `orbit-emerge`; any other visit still has them emerge from the sun). Clicking the sun on `/about` collapses the planets into it with the stars zooming out; `/graph` then rises out of CRL, which shrinks back from dive size to its normal 64px while fading in, instead of flying out. The rise replaces the fly-out only on arrival from `/about` (`afterNavigate`), back button included.
+- **/about** (`Orbit.svelte`) is a solar system: each link is a pixel planet (the same `pixelDisc`, as SVG paths, 4px art pixels, 12-16 cells across so sizes vary) on its own orbit, with Kepler periods (T proportional to r^1.5). A planet pauses on its orbit while the cursor is within 40px of it, so it can be caught. The whole system scales down to fit small screens.
 
 ### Graph Layout
 
@@ -164,14 +176,14 @@ A checkbox at the top right ("Contract categories", on by default) switches betw
 
 1. Forces are configured once, *before* the first `graphData()`, so warmup runs under them rather than d3's defaults. force-graph creates its link force at construction and keeps the settings when links are attached.
 2. `show()` sets `d3AlphaMin(0.001)` and hands over the view; `warmupTicks` then settles it synchronously, before the first paint. alphaMin is what ends warmup at convergence: force-graph defaults it to 0, under which alpha never stops anything.
-3. The engine then stops on its first frame and `onEngineStop` fires. That first stop per view resets `d3AlphaMin` to 0 (left on, every drag would stop the engine on the frame it starts, since a drag raises `alphaTarget` but the stop check reads `alpha`) and starts the fly-out: every node except CRL eases from the origin to its settled position over `FLY_OUT_MS`, driven through `fx`/`fy` and released on landing.
+3. The engine then stops on its first frame and `onEngineStop` fires. That first stop per view resets `d3AlphaMin` to 0 (left on, every drag would stop the engine on the frame it starts, since a drag raises `alphaTarget` but the stop check reads `alpha`) and starts the entrance: normally the fly-out, where every node except CRL eases from the origin to its settled position over `FLY_OUT_MS`, driven through `fx`/`fy` and released on landing; on arrival from `/about`, the rise out of CRL instead (see Galaxy Theme).
 4. Kapsule debounces force-graph's update by 1ms, so positions are not available synchronously after `graphData()`; `onEngineStop` is the reliable "layout is ready" signal.
 
 CRL cannot be dragged. force-graph decides whether a drag may start from `enableNodeDrag` at mousedown, and hover is always known by then on a mouse, so `onNodeHover` turns dragging off while the pointer is over CRL; the gesture pans the view instead. `onNodeDrag`/`onNodeDragEnd` also hold CRL at the origin as a fallback for touch, where hover is not known before the touch starts.
 
 ### Guest Graph
 
-`/make-my-graph` lets visitors add nodes. Clicking empty canvas opens a form (name, page or category, optional markdown text for pages, optional author); the node is created at the click point. Its creator then gets "Draw edges": every node it may hang under gets an amber ring (vault categories, plus CRL when the new node is a category) and a click links it there. The one-use `editToken` returned on creation lives only in the page's memory, so nobody (including the creator after a reload) can rewire a node later. The owner prunes in `psql`; deleting from `guest_nodes` cascades to `guest_links`.
+`/make-my-graph` lets visitors add nodes, drawn as pixel spaceships (see Galaxy Theme). Clicking empty canvas opens a form (name, page or category, optional markdown text for pages, optional author); the node is created at the click point. Its creator then gets "Draw edges": every node it may hang under gets an amber ring (vault categories, plus CRL when the new node is a category) and a click links it there. The one-use `editToken` returned on creation lives only in the page's memory, so nobody (including the creator after a reload) can rewire a node later. The owner prunes in `psql`; deleting from `guest_nodes` cascades to `guest_links`.
 
 - **Data**: `db.ts` sets up the pool and `CREATE TABLE IF NOT EXISTS` on first use, not at startup and not in a hook, so every other page works when `DATABASE_URL` is unset or Postgres is down. `DATABASE_URL` is declared in `src/env.ts` and read from `$app/env/private` (dev loads `.env`; `process.env` does not see it under Vite).
 - **Edges**: stored `guest -> parent` but drawn parent -> child, so `GuestGraph.svelte` flips them when merging into the vault graph. The links endpoint only accepts a vault category currently on the graph, or `crl`, which `createGuestLink` refuses for guest pages so CRL's direct children stay categories. The client skips stored edges whose parent has since gone.
@@ -181,7 +193,7 @@ CRL cannot be dragged. force-graph decides whether a drag may start from `enable
 
 ### Node Images
 
-Any node can be filled with an image, clipped to its circle with a centre crop and ringed in the node's own colour. Pages take `image:` from their frontmatter; CRL and categories take theirs from `src/lib/nodeImages.ts`, where `CATEGORY_IMAGES` is keyed by folder path (`cmu/scottylabs`), not bare slug, since nested folders can share a name. Values resolve server-side in `buildGraphData`: a value starting with `/` or `http` is used as a URL (files in `static/` live at the site root), anything else is a vault attachment found the same way as `![[name.png]]`, and Obsidian's `"[[name.png]]"` form is accepted. An unresolvable value leaves the node flat. On the client each distinct URL is decoded once; a node paints flat until its image arrives, then requests a repaint by re-setting `nodeCanvasObject` (declared to notify a redraw without a data update, so nothing moves). In the contracted view only top-level categories exist, so a subfolder's image only shows in the full view.
+Categories, and any page with an image, are drawn as pixel planets made from their image (see Galaxy Theme); a configured `ROOT_IMAGE` would replace CRL's solar system and is drawn smooth. Pages take `image:` from their frontmatter; CRL and categories take theirs from `src/lib/nodeImages.ts`, where `CATEGORY_IMAGES` is keyed by folder path (`cmu/scottylabs`), not bare slug, since nested folders can share a name. Values resolve server-side in `buildGraphData`: a value starting with `/` or `http` is used as a URL (files in `static/` live at the site root), anything else is a vault attachment found the same way as `![[name.png]]`, and Obsidian's `"[[name.png]]"` form is accepted. An unresolvable value leaves the node a plain planet or star. On the client each distinct URL is decoded once; a node paints without its image until it arrives. In the contracted view only top-level categories exist, so a subfolder's image only shows in the full view.
 
 ### force-graph vs. the React wrapper
 
@@ -268,7 +280,11 @@ Used in both `vault-media/[...path]/+server.ts` and `vault.ts`: normalize with `
 |`src/routes/graph/+page.svelte`|Graph page; renders `<Graph nodes links />`|
 |`src/routes/[...path]/+page.server.ts`|Vault loader: resolves a folder (listing) or note (preprocess + render markdown to an HTML string)|
 |`src/lib/graphLayout.ts`|Pure graph-view transforms used by `Graph.svelte` and `GuestGraph.svelte`: `contract()` and `seedRadial()`|
-|`src/lib/graphPainter.ts`|Node painter, hit area, colours, label measuring and collision radius, shared by both graph components|
+|`src/lib/graphPainter.ts`|Pixel star, planet, and comet-edge painters, hit area, colours, label measuring and collision radius, shared by both graph components|
+|`src/lib/starfield.ts`|Starfield zoom state, `zoomStars()`, `ZOOM_MS`, `reducedMotion()`|
+|`src/lib/components/Starfield.svelte`|Layout-level twinkling pixel starfield with infinite zoom|
+|`src/lib/pixel.ts`|`pixelDisc()` planet mask, shade levels, FNV-1a `hash()`|
+|`src/lib/spaceships.ts`|20 pixel spaceship presets, `shipFor(id)`, `paintShip()`|
 |`src/lib/components/GuestGraph.svelte`|`/make-my-graph`: merges guest nodes into the vault graph, node form, edge drawing, node panel|
 |`src/lib/server/db.ts`|Postgres pool, lazy schema, guest graph reads and writes|
 |`src/routes/vault-media/[...path]/+server.ts`|Serves binary vault assets; path-traversal guard + MIME allowlist|
@@ -276,7 +292,7 @@ Used in both `vault-media/[...path]/+server.ts` and `vault.ts`: normalize with `
 |`src/lib/server/markdown.ts`|unified pipeline; the only place plugin order is decided|
 |`src/lib/types.ts`|`Frontmatter`, `VaultFile`, `CategoryInfo`, `GraphNode`, `GraphLink`, `GraphData`|
 |`src/lib/components/Graph.svelte`|Full interactive force graph; the imperative `force-graph` integration|
-|`src/lib/components/Orbit.svelte`|`/about` CSS-animated orbit (social links + About link to `/`)|
+|`src/lib/components/Orbit.svelte`|`/about` pixel solar system: link planets on Kepler orbits around the CRL sun; the sun zooms back out to `/graph`|
 |`src/lib/components/CrlNode.svelte`|Shared DOM CRL center button; visually replicated on canvas inside `Graph.svelte`|
 |`src/lib/components/LinkCard.svelte`|External-link card with favicon, for `type: link` posts|
 |`src/lib/components/CornerLink.svelte`|Fixed bottom-corner button (graph, about, index, or make icon) linking the top-level pages|

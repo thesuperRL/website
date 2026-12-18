@@ -2,7 +2,51 @@
   import { forceCollide, forceManyBody, forceRadial, forceX, forceY } from 'd3-force'
   import type ForceGraph from 'force-graph'
   import type { GraphLink, GraphNode } from '#lib/types.ts'
-  import { BG, collideR, images, paintHitArea, paintNode } from '#lib/graphPainter.ts'
+  import { BG, collideR, images, paintHitArea, paintLink, paintNode, ROOT_SCREEN_R } from '#lib/graphPainter.ts'
+  import { ZOOM_MS } from '#lib/starfield.ts'
+
+  // The camera move between /graph and /about while it runs: the dive into
+  // CRL on the way there, or the rise out of it on the way back. Module-level
+  // so the painter below can read it; cleared whenever a graph mounts.
+  // `kRef` is the zoom at which CRL is its normal 64px.
+  let zoomFx: { kind: 'dive' | 'rise'; kRef: number; start: number } | null = null
+  // CRL fades out over the dive from this share on, revealing the stars that
+  // /about's sun and planets then appear on; the rise fades it back in over
+  // the same share at its start, so it never pops in at full strength.
+  const DIVE_FADE_FROM = 0.55
+  const RISE_FADE_UNTIL = 1 - DIVE_FADE_FROM
+
+  // paintNode plus a dimmed hint under CRL saying where clicking it goes, the
+  // same hint /about shows under CrlNode. Screen-sized like the disc, and kept
+  // within ~50px of CRL's centre, inside the space collision keeps clear at
+  // the default zoom. Here, not in graphPainter: /make-my-graph's CRL does not
+  // navigate. During a dive or rise CRL scales with the camera
+  // (`scale / kRef`) instead of holding its screen size, so the camera visibly
+  // flies into or out of it, and it fades as described above.
+  function paint(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
+    if (n.type !== 'root' || !zoomFx) {
+      paintNode(n, ctx, scale)
+      if (n.type === 'root') paintHint(n, ctx, scale)
+      return
+    }
+    const t = Math.min(1, (performance.now() - zoomFx.start) / ZOOM_MS)
+    ctx.save()
+    if (zoomFx.kind === 'dive') {
+      ctx.globalAlpha = t < DIVE_FADE_FROM ? 1 : 1 - (t - DIVE_FADE_FROM) / (1 - DIVE_FADE_FROM)
+    } else ctx.globalAlpha = Math.min(1, t / RISE_FADE_UNTIL)
+    paintNode(n, ctx, scale, scale / zoomFx.kRef)
+    ctx.restore()
+    // The rise ends on the normal view: back to the constant-size CRL.
+    if (zoomFx.kind === 'rise' && t === 1) zoomFx = null
+  }
+
+  function paintHint(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
+    ctx.font = `${12 / scale}px Inter, sans-serif`
+    ctx.fillStyle = '#64748b' // slate-500, as on /about
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'top'
+    ctx.fillText('Click to go to About', n.x ?? 0, (n.y ?? 0) + (ROOT_SCREEN_R + 6) / scale)
+  }
 
   // -------------------------------------------------------------------------
   // Visual constants
@@ -53,6 +97,11 @@
 
   // Length of the load-time animation where nodes fly out of CRL.
   const FLY_OUT_MS = 700
+
+  // How far the camera dives into CRL on the way to /about (and rises out of
+  // it on the way back): far enough that every other node leaves the screen,
+  // since CRL stays a constant 64px and so is all that remains.
+  const DIVE_ZOOM = 12
 
   // The subset of d3's forceLink we drive. Typed locally rather than pulled
   // from d3-force so the generics don't have to be reconciled with
@@ -110,9 +159,10 @@
 
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
-  import { goto } from '$app/navigation'
+  import { afterNavigate, goto } from '$app/navigation'
   import type { GraphData } from '#lib/types.ts'
   import { contract, seedRadial } from '#lib/graphLayout.ts'
+  import { arrival, reducedMotion, zoomStars } from '#lib/starfield.ts'
 
   let { nodes, links }: GraphData = $props()
 
@@ -129,6 +179,12 @@
   let shownContracted: boolean | null = null
   let w = $state(0)
   let h = $state(0)
+  // Coming back from /about, the graph rises out of CRL instead of flying
+  // out of it: the reverse of the dive that led there.
+  let fromAbout = false
+  afterNavigate((nav) => {
+    fromAbout = nav.from?.url.pathname === '/about'
+  })
 
   // Nodes start on top of CRL and ease out to the layout warmup already
   // computed. They are driven through fx/fy as well as x/y, so the positions
@@ -136,15 +192,12 @@
   // when the flight lands. Skipped entirely for users who ask for reduced
   // motion, who just see the settled layout.
   function flyOut(g: ForceGraph<GraphNode, GraphLink>) {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (reducedMotion()) return
     const flying = g
       .graphData()
       .nodes.filter((n) => n.type !== 'root')
       .map((n) => ({ n, x: n.x ?? 0, y: n.y ?? 0 }))
     const start = performance.now()
-    // Once settled the engine is stopped and force-graph only repaints on
-    // demand, so keep it painting every frame for the length of the flight.
-    g.autoPauseRedraw(false)
     const step = (now: number) => {
       const t = Math.min(1, (now - start) / FLY_OUT_MS)
       const eased = 1 - (1 - t) ** 3
@@ -160,9 +213,6 @@
         f.n.fx = undefined
         f.n.fy = undefined
       }
-      g.autoPauseRedraw(true)
-      // This frame's positions may land after force-graph has painted it.
-      repaint(g)
     }
     // First step runs now, inside onEngineStop and before this frame paints,
     // so the very first frame on screen already shows every node at CRL.
@@ -172,13 +222,41 @@
   // Re-setting the painter is force-graph's cheapest repaint request: the prop
   // is declared to notify a redraw without re-running the data update, so
   // nothing moves and the zoom logic is untouched.
-  const repaint = (g: ForceGraph<GraphNode, GraphLink>) => g.nodeCanvasObject(paintNode)
+  const repaint = (g: ForceGraph<GraphNode, GraphLink>) => g.nodeCanvasObject(paint)
 
   // Category and page nodes carry their own URL from the server, so nesting
   // depth never has to be reconstructed here.
   function handleNodeClick(n: GraphNode) {
-    if (n.type === 'root') goto('/about')
+    if (n.type === 'root') diveIntoCrl()
     else if (n.url) goto(n.url)
+  }
+
+  // CRL's click: the camera dives into CRL with the stars. CRL grows with the
+  // camera while every other node streams off the screen, then fades out, and
+  // /about's sun and planets appear in its place.
+  async function diveIntoCrl() {
+    if (!graph || reducedMotion()) return goto('/about')
+    zoomFx = { kind: 'dive', kRef: graph.zoom(), start: performance.now() }
+    graph.centerAt(0, 0, ZOOM_MS)
+    graph.zoom(graph.zoom() * DIVE_ZOOM, ZOOM_MS)
+    await zoomStars(1, ZOOM_MS)
+    arrival.byDive = true
+    goto('/about')
+  }
+
+  // Arriving from /about: start dived into CRL and pull back out to the
+  // default zoom, the stars streaming inward with it, CRL shrinking back to
+  // its normal size as it fades in.
+  function riseFromCrl(g: ForceGraph<GraphNode, GraphLink>) {
+    if (reducedMotion()) return
+    const k = g.zoom()
+    zoomFx = { kind: 'rise', kRef: k, start: performance.now() }
+    g.centerAt(0, 0, 0)
+    g.zoom(k * DIVE_ZOOM, 0)
+    // Back to exactly the auto zoom, so force-graph still treats the view as
+    // untouched and re-fits it when the Contract toggle changes the graph.
+    g.zoom(k, ZOOM_MS)
+    zoomStars(-1, ZOOM_MS)
   }
 
   // A view is always built from fresh copies of the server data: the force
@@ -214,6 +292,7 @@
     const { default: ForceGraphCtor } = await import('force-graph')
     const g = new ForceGraphCtor<GraphNode, GraphLink>(host)
     graph = g
+    zoomFx = null
     // Dev-only handle so layout can be measured from a browser console or a
     // test script (node positions, link crossings). `import.meta.env.DEV` is
     // a compile-time constant, so this line is removed from production builds.
@@ -239,10 +318,14 @@
       .backgroundColor(BG)
       .nodeRelSize(1)
       .nodeCanvasObjectMode(() => 'replace')
-      .nodeCanvasObject(paintNode)
+      .nodeCanvasObject(paint)
       .nodePointerAreaPaint(paintHitArea)
-      .linkColor((l) => (l.kind === 'wikilink' ? 'rgba(124,77,255,0.55)' : 'rgba(100,100,140,0.3)'))
-      .linkWidth((l) => (l.kind === 'wikilink' ? 1.5 : 1))
+      // Edges are dotted trails with a comet running parent -> child.
+      .linkCanvasObjectMode(() => 'replace')
+      .linkCanvasObject(paintLink)
+      // Stars twinkle and comets fly even when the layout is still, so the
+      // canvas repaints every frame instead of only while the engine runs.
+      .autoPauseRedraw(false)
       // Warmup settles a view before its first paint (see show()); the count
       // is only a safety cap, alphaMin is what actually ends it.
       .warmupTicks(1000)
@@ -279,7 +362,11 @@
         // left on every drag stops the engine on the frame it starts: the
         // dragged node follows the cursor and nothing else ever reacts.
         g.d3AlphaMin(0)
-        flyOut(g)
+        // Only the first view after arriving rises; a Contract toggle later
+        // flies out as usual.
+        if (fromAbout) riseFromCrl(g)
+        else flyOut(g)
+        fromAbout = false
       })
 
     show(g, contracted)
@@ -290,6 +377,7 @@
   // `raf` is only ever non-zero in the browser.
   onDestroy(() => {
     if (raf) cancelAnimationFrame(raf)
+    zoomFx = null
     graph?._destructor()
   })
 

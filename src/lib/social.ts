@@ -28,5 +28,7 @@ export const socialLinks: SocialLink[] = [
     image: '/images/scottylabs-forgejo.svg',
   },
   { id: 'linkedin', label: 'LinkedIn', href: 'https://www.linkedin.com/in/ryan-li-ab139919b/', external: true },
-  { id: 'resume', label: 'Resume', href: '/resume.pdf', external: false },
+  // PDFs in static/; replace the file to update a resume, the URL stays put.
+  { id: 'resume-research', label: 'Research Resume', href: '/resume-research.pdf', external: false },
+  { id: 'resume-swe', label: 'SWE Resume', href: '/resume-swe.pdf', external: false },
 ]

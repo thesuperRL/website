@@ -81,3 +81,12 @@ export async function createGuestLink(source: string, target: string, editToken:
   await s`INSERT INTO guest_links (source, target) VALUES (${source}, ${target}) ON CONFLICT DO NOTHING`
   return true
 }
+
+// Deletes a node (its links cascade) for whoever holds its edit token, which
+// is only ever its creator, while they are still on the page. False when the
+// id and token do not match.
+export async function deleteGuestNode(id: string, editToken: string): Promise<boolean> {
+  const s = await db()
+  const rows = await s`DELETE FROM guest_nodes WHERE id = ${id} AND edit_token = ${editToken} RETURNING 1`
+  return rows.length > 0
+}

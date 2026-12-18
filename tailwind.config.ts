@@ -18,7 +18,7 @@ const config: Config = {
           700: '#5e21e3',
           800: '#4e1abf',
           900: '#3e1499',
-          950: '#0d0b1e',
+          950: '#05071a', // galaxy background: very dark navy
         },
       },
       animation: {
