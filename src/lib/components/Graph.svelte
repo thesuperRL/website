@@ -2,7 +2,7 @@
   import { forceCollide, forceManyBody, forceRadial, forceX, forceY } from 'd3-force'
   import type ForceGraph from 'force-graph'
   import type { GraphLink, GraphNode } from '#lib/types.ts'
-  import { BG, collideR, images, paintHitArea, paintLink, paintNode, ROOT_SCREEN_R } from '#lib/graphPainter.ts'
+  import { BG, collideR, images, paintHitArea, paintLink, paintNode, paintSignal, ROOT_SCREEN_R } from '#lib/graphPainter.ts'
   import { ZOOM_MS } from '#lib/starfield.ts'
 
   // The camera move between /graph and /about while it runs: the dive into
@@ -158,7 +158,7 @@
   import { afterNavigate, goto } from '$app/navigation'
   import type { GraphData } from '#lib/types.ts'
   import { contract, seedRadial } from '#lib/graphLayout.ts'
-  import { arrival, reducedMotion, zoomStars } from '#lib/starfield.ts'
+  import { arrival, reducedMotion, starfield, zoomStars } from '#lib/starfield.ts'
   import { isGuest, Ships } from '#lib/ships.svelte.ts'
   import ShipsUI from '#lib/components/ShipsUI.svelte'
 
@@ -199,6 +199,10 @@
   // Set when ships are hidden: the vault pins come off at the next engine
   // stop, once the rebuild without ships has settled (it changes nothing).
   let unpinOnStop = false
+  // Where the world origin last sat on screen, for the starfield's pan. NaN
+  // until the first camera event. Plain numbers: onZoom fires every frame.
+  let lastOffX = NaN
+  let lastOffY = NaN
 
   function paint(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
     if (isGuest(n.id)) ships.paintShip(n, ctx, scale)
@@ -251,6 +255,9 @@
         return
       }
       ships.on = true
+      // The ships join the graph invisible, and a radar ring from CRL reveals
+      // each one (and its edge) as it passes.
+      ships.sweep()
     } else {
       ships.on = false
       ships.panel = null
@@ -400,9 +407,17 @@
       .nodeCanvasObjectMode(() => 'replace')
       .nodeCanvasObject(paint)
       .nodePointerAreaPaint(paintHitArea)
-      // Edges are dotted trails with a comet running parent -> child.
+      // Edges are dotted trails with a comet running parent -> child; a
+      // ship's edges are a green comms line with a heartbeat blip instead,
+      // hidden until the radar finds the ship and then drawn out by its first
+      // signal.
       .linkCanvasObjectMode(() => 'replace')
-      .linkCanvasObject(paintLink)
+      .linkCanvasObject((l, ctx) => {
+        const t = l.target as unknown as GraphNode | string
+        if (typeof t !== 'object' || !isGuest(t.id)) return paintLink(l, ctx)
+        const out = ships.edgeDrawOut(l)
+        if (out !== false) paintSignal(l, ctx, out)
+      })
       // Stars twinkle and comets fly even when the layout is still, so the
       // canvas repaints every frame instead of only while the engine runs.
       .autoPauseRedraw(false)
@@ -425,8 +440,21 @@
         const rect = host.getBoundingClientRect()
         ships.startPlacing(g.screen2GraphCoords(e.clientX - rect.left, e.clientY - rect.top))
       })
-      .onRenderFramePre(() => ships.framePre(g.graphData().nodes))
+      .onRenderFramePre(() => ships.framePre(g.graphData().nodes, g.zoom()))
       .onRenderFramePost((ctx) => ships.framePost(g.graphData().nodes, ctx))
+      // The sky pans with the camera: each move of the world origin on screen
+      // (CSS px from the canvas centre) is added to the starfield's pan, so it
+      // carries on from wherever it was, on this page or another.
+      .onZoom(({ k, x, y }) => {
+        const offX = -x * k
+        const offY = -y * k
+        if (!Number.isNaN(lastOffX)) {
+          starfield.pan.x += offX - lastOffX
+          starfield.pan.y += offY - lastOffY
+        }
+        lastOffX = offX
+        lastOffY = offY
+      })
       // Dragging is decided at mousedown from force-graph's enableNodeDrag,
       // and hover is always known by then on a mouse, so turning it off while
       // the pointer is over CRL means the root cannot even start a drag (and
@@ -507,18 +535,16 @@
 <div bind:this={host} class="w-screen h-screen overflow-hidden"></div>
 
 <div class="fixed top-4 right-4 z-10 flex flex-col items-end gap-2">
-  <label
-    class="flex items-center gap-2 rounded-lg bg-void-900/80 border border-void-700 px-3 py-2 text-xs text-slate-300 select-none cursor-pointer"
-  >
-    <input type="checkbox" bind:checked={contracted} class="accent-violet-500" />
+  <label class="ship-btn">
+    <input type="checkbox" bind:checked={contracted} class="sr-only" />
+    <span class="ship-led" aria-hidden="true"></span>
     Contract categories
   </label>
   <!-- Locked while a launched ship still needs docking or destroying, so an
        unattached ship cannot be left behind. -->
-  <label
-    class="flex items-center gap-2 rounded-lg bg-void-900/80 border border-void-700 px-3 py-2 text-xs text-slate-300 select-none cursor-pointer has-[:disabled]:opacity-60 has-[:disabled]:cursor-not-allowed"
-  >
-    <input type="checkbox" checked={ships.on} disabled={!!ships.pendingId} onchange={toggleShips} class="accent-violet-500" />
+  <label class="ship-btn">
+    <input type="checkbox" checked={ships.on} disabled={!!ships.pendingId} onchange={toggleShips} class="sr-only" />
+    <span class="ship-led" aria-hidden="true"></span>
     Show spaceships
   </label>
 </div>

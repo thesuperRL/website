@@ -5,8 +5,6 @@
   // toasts, the launch form, and a ship's detail panel. All state lives in
   // the Ships controller.
   let { ships }: { ships: Ships } = $props()
-
-  const BTN = 'rounded bg-void-800 border border-void-700 px-2 py-1 hover:border-violet-500'
 </script>
 
 {#if ships.on && !ships.pendingId && ships.mode === 'view'}
@@ -23,20 +21,15 @@
   >
     {#if ships.mode === 'linking'}
       <span class="text-amber-400">Click a ringed node to dock to it</span>
-      <button onclick={() => (ships.mode = 'view')} class={BTN}>Stop</button>
+      <button onclick={() => (ships.mode = 'view')} class="ship-btn">Stop</button>
     {:else if ships.warnUnattached}
       <span class="text-red-400">Unattached ships get destroyed. Dock it, or confirm to destroy yours.</span>
-      <button onclick={() => (ships.mode = 'linking')} class={BTN}>Dock</button>
+      <button onclick={() => (ships.mode = 'linking')} class="ship-btn">Dock</button>
     {:else}
       <span>Your ship is launched</span>
-      <button onclick={() => (ships.mode = 'linking')} class={BTN}>Dock</button>
+      <button onclick={() => (ships.mode = 'linking')} class="ship-btn">Dock</button>
     {/if}
-    <button
-      onclick={() => ships.finish()}
-      class="rounded bg-void-800 border px-2 py-1 {ships.warnUnattached
-        ? 'border-red-500 text-red-300 hover:border-red-400'
-        : 'border-void-700 hover:border-violet-500'}"
-    >
+    <button onclick={() => ships.finish()} class="ship-btn {ships.warnUnattached ? 'ship-btn-danger' : ''}">
       {ships.warnUnattached ? 'Destroy it' : 'Done'}
     </button>
   </div>
@@ -98,14 +91,8 @@
         />
       </label>
       <div class="flex justify-end gap-3">
-        <button type="button" onclick={() => (ships.mode = 'view')} class="{BTN} px-3">Cancel</button>
-        <button
-          type="submit"
-          disabled={ships.submitting}
-          class="rounded bg-violet-600 px-3 py-1 text-white hover:bg-violet-500 disabled:opacity-50"
-        >
-          Launch
-        </button>
+        <button type="button" onclick={() => (ships.mode = 'view')} class="ship-btn">Cancel</button>
+        <button type="submit" disabled={ships.submitting} class="ship-btn">Launch</button>
       </div>
     </form>
   </div>

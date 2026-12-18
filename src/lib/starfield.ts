@@ -1,11 +1,13 @@
 // State of the layout's twinkling starfield (Starfield.svelte), which stays
 // mounted across navigations. Pages drive its zoom for the /graph <-> /about
-// transition; the component reads `starfield.zoom` every frame.
+// transition and its pan from the graph's camera; the component reads both
+// every frame.
 //
 // Zoom is in cycles: each whole unit scales every star layer through one full
 // lifetime (see Starfield.svelte), so the field looks the same at every
-// integer and a transition can end anywhere without a visible jump.
-export const starfield = { zoom: 0 }
+// integer and a transition can end anywhere without a visible jump. Pan is in
+// CSS px, accumulated from camera moves, so it carries over between pages.
+export const starfield = { zoom: 0, pan: { x: 0, y: 0 } }
 
 // Users who ask for reduced motion get a still field and no zoom transitions.
 export function reducedMotion(): boolean {

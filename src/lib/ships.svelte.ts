@@ -1,5 +1,5 @@
-import type { GraphNode, GuestGraph, GuestLink, GuestNode } from '#lib/types.ts'
-import { nodeR, paintLabel, ROOT_SCREEN_R } from '#lib/graphPainter.ts'
+import type { GraphLink, GraphNode, GuestGraph, GuestLink, GuestNode } from '#lib/types.ts'
+import { nodeR, paintLabel, ROOT_SCREEN_R, signalMs } from '#lib/graphPainter.ts'
 import { paintShip, shipFor } from '#lib/spaceships.ts'
 import { reducedMotion } from '#lib/starfield.ts'
 
@@ -31,6 +31,34 @@ const TURN_RATE = 3 // how fast the nose swings to the heading, / s
 const EXPLOSION_MS = 900
 const SPARK_COLORS = ['#ffffff', '#fff7c2', '#ffd24d', '#ff9f1c', '#ef4444']
 
+// The radar sweep when ships are switched on: a dotted ring racing out from
+// CRL at RADAR_PX_PER_S on screen; each ship appears as the ring passes it,
+// fading in over RADAR_FADE_PX of the ring's travel.
+const RADAR_PX_PER_S = 650
+const RADAR_FADE_PX = 40
+const RADAR_COLOR = '#38bdf8'
+// A newly launched ship's ping: RIPPLES small rings, one every RIPPLE_GAP_MS,
+// each growing to RIPPLE_PX on screen over RIPPLE_MS as it fades.
+const RIPPLES = 3
+const RIPPLE_GAP_MS = 250
+const RIPPLE_MS = 1200
+const RIPPLE_PX = 90
+// A revealed (or newly docked) ship's edges wait this long, then its first
+// signal draws them out toward the planet.
+const EDGE_DELAY_MS = 250
+
+// A ring of square pixels about 5 screen px apart, in world units; `k` is
+// the zoom, so pixel size and spacing stay constant on screen.
+function pixelRing(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, k: number, alpha: number) {
+  const steps = Math.max(12, Math.round((2 * Math.PI * r * k) / 5))
+  const p = 2 / k
+  ctx.globalAlpha = alpha
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * 2 * Math.PI
+    ctx.fillRect(x + Math.cos(a) * r - p / 2, y + Math.sin(a) * r - p / 2, p, p)
+  }
+}
+
 interface Panel {
   name: string
   author?: string | null
@@ -60,6 +88,15 @@ export class Ships {
   // Whether this frame's drift offsets are applied (and must come off).
   private shifted = false
   private lastFrame = 0
+  // The running radar sweep: when it began and how far (world units) its
+  // ring has reached. Null once it has left the screen, when every ship shows.
+  private radar: { start: number; reach: number } | null = null
+  // Ships the running sweep has found, so each pings once as it appears.
+  private found = new Set<string>()
+  private pings: { id: string; start: number }[] = []
+  // When each ship's edges started appearing (it was revealed, or newly
+  // docked): the first signal then runs from the ship and draws them out.
+  private edgesFrom = new Map<string, number>()
 
   // Every vault node id (the full tree), to tell docked ships from strays.
   private vaultIds: Set<string>
@@ -110,7 +147,8 @@ export class Ships {
   }
 
   canLink(n: GraphNode): boolean {
-    return (n.type === 'category' && !isGuest(n.id)) || (n.type === 'root' && this.pendingIsCategory)
+    if (isGuest(n.id)) return false
+    return n.type === 'category' || n.type === 'page' || (n.type === 'root' && this.pendingIsCategory)
   }
 
   startPlacing(at: { x: number; y: number }) {
@@ -154,6 +192,7 @@ export class Ships {
     this.mode = 'view'
     f.name = f.text = f.author = f.error = ''
     this.refresh({ id, ...this.placeAt })
+    this.pings.push({ id, start: performance.now() })
   }
 
   async link(target: string) {
@@ -170,6 +209,7 @@ export class Ships {
       return
     }
     this.guest.links = [...this.guest.links, { source, target }]
+    this.edgesFrom.set(source, performance.now())
     this.warnUnattached = false
     this.refresh()
   }
@@ -211,11 +251,41 @@ export class Ships {
   // Painting
   // ---------------------------------------------------------------------
 
+  // Starts the radar reveal (Graph calls it as the toggle turns on).
+  sweep() {
+    this.radar = reducedMotion() ? null : { start: performance.now(), reach: 0 }
+    this.found.clear()
+  }
+
+  private revealed(n: GraphNode): boolean {
+    return !this.radar || Math.hypot(n.x ?? 0, n.y ?? 0) <= this.radar.reach
+  }
+
+  // How to draw a ship's edge (parent -> ship): false while it waits for the
+  // ship to be revealed, then the ship's first signal's progress (ms) while
+  // it draws the edge out, then undefined for the normal signal.
+  edgeDrawOut(l: GraphLink): number | false | undefined {
+    const t = l.target as unknown as GraphNode | string
+    if (typeof t !== 'object') return false
+    if (!this.revealed(t)) return false
+    const from = this.edgesFrom.get(t.id)
+    if (from === undefined) return undefined
+    const ms = performance.now() - from - EDGE_DELAY_MS
+    if (ms < 0) return false
+    if (ms <= signalMs(l)) return ms
+    this.edgesFrom.delete(t.id)
+    return undefined
+  }
+
   paintShip(n: GraphNode, ctx: CanvasRenderingContext2D, scale: number) {
+    if (!this.revealed(n)) return
     // A little larger than a vault node of the same type: a ship's
     // silhouette has gaps a disc does not.
     const r = nodeR(n.type) + 3
     ctx.save()
+    if (this.radar) {
+      ctx.globalAlpha = Math.min(1, ((this.radar.reach - Math.hypot(n.x ?? 0, n.y ?? 0)) * scale) / RADAR_FADE_PX)
+    }
     ctx.translate(n.x ?? 0, n.y ?? 0)
     ctx.rotate(this.drift.get(n.id)?.heading ?? 0)
     paintShip(ctx, shipFor(n.id), 0, 0, 2 * r)
@@ -234,9 +304,20 @@ export class Ships {
     ctx.stroke()
   }
 
-  // onRenderFramePre: step every ship's walk and apply it.
-  framePre(nodes: GraphNode[]) {
+  // onRenderFramePre: advance the radar, then step every ship's walk and
+  // apply it. `k` is the current zoom.
+  framePre(nodes: GraphNode[], k: number) {
     const now = performance.now()
+    if (this.radar) {
+      this.radar.reach = (((now - this.radar.start) / 1000) * RADAR_PX_PER_S) / k
+      // A ship the ring has just reached pings, as if it had just launched.
+      for (const n of nodes) {
+        if (!isGuest(n.id) || this.found.has(n.id) || !this.revealed(n)) continue
+        this.found.add(n.id)
+        this.pings.push({ id: n.id, start: now })
+        this.edgesFrom.set(n.id, now)
+      }
+    }
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000)
     this.lastFrame = now
     if (!dt || reducedMotion()) return
@@ -271,8 +352,8 @@ export class Ships {
     this.shifted = true
   }
 
-  // onRenderFramePost: take the walk back off, then draw any explosions over
-  // the graph.
+  // onRenderFramePost: take the walk back off, then draw the radar ring,
+  // launch pings and explosions over the graph.
   framePost(nodes: GraphNode[], ctx: CanvasRenderingContext2D) {
     if (this.shifted) {
       this.shifted = false
@@ -284,6 +365,33 @@ export class Ships {
       }
     }
     const now = performance.now()
+    const k = ctx.getTransform().a / (devicePixelRatio || 1)
+    ctx.save()
+    ctx.fillStyle = RADAR_COLOR
+    if (this.radar) {
+      const r = this.radar.reach
+      // Done once the ring is past the screen's corners.
+      const corner = Math.hypot(ctx.canvas.width, ctx.canvas.height) / (devicePixelRatio || 1) / 2
+      if (r * k > corner + 40) this.radar = null
+      else {
+        // The ring, and a fainter echo trailing just behind it.
+        pixelRing(ctx, 0, 0, r, k, 0.8)
+        pixelRing(ctx, 0, 0, Math.max(0, r - 14 / k), k, 0.3)
+      }
+    }
+    this.pings = this.pings.filter((p) => now - p.start < (RIPPLES - 1) * RIPPLE_GAP_MS + RIPPLE_MS)
+    for (const p of this.pings) {
+      const n = nodes.find((x) => x.id === p.id)
+      if (!n) continue
+      const d = this.drift.get(p.id)
+      const x = (n.x ?? 0) + (d?.ox ?? 0)
+      const y = (n.y ?? 0) + (d?.oy ?? 0)
+      for (let i = 0; i < RIPPLES; i++) {
+        const t = (now - p.start - i * RIPPLE_GAP_MS) / RIPPLE_MS
+        if (t > 0 && t < 1) pixelRing(ctx, x, y, (8 + t * RIPPLE_PX) / k, k, 0.8 * (1 - t))
+      }
+    }
+    ctx.restore()
     this.explosions = this.explosions.filter((e) => now - e.start < EXPLOSION_MS)
     for (const e of this.explosions) {
       const t = (now - e.start) / EXPLOSION_MS

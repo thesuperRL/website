@@ -9,12 +9,7 @@
   }: { href: string; label: string; icon: 'graph' | 'about' | 'index'; side: 'left' | 'right' } = $props()
 </script>
 
-<a
-  {href}
-  class="fixed bottom-4 {side === 'left'
-    ? 'left-4'
-    : 'right-4'} z-10 flex items-center gap-2 rounded-lg bg-void-900/80 border border-void-700 px-3 py-2 text-xs text-slate-300 hover:text-white hover:border-violet-500 transition-colors"
->
+<a {href} class="ship-btn fixed bottom-4 {side === 'left' ? 'left-4' : 'right-4'} z-10">
   <svg viewBox="0 0 24 24" class="w-4 h-4" aria-hidden="true">
     {#if icon === 'graph'}
       <g fill="none" stroke="currentColor" stroke-width="2">

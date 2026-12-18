@@ -393,3 +393,112 @@ export function paintLink(l: GraphLink, ctx: CanvasRenderingContext2D) {
     }
   })
 }
+
+// -------------------------------------------------------------------------
+// Ship edges: a comms signal, a dotted green line with a heartbeat blip
+// -------------------------------------------------------------------------
+
+// The blip is a small green comet that crosses the edge at a steady
+// SIGNAL_SPEED and, at a few random points on the way, jumps up and down
+// like a heartbeat; its tail traces the jump. It is slow enough to follow
+// the jump by eye. The first signal, as a ship appears, goes from the ship
+// to its planet and draws the line out behind it; after that the planet
+// sends one now and then, with the same random waits as the comets.
+const SIGNAL_SPEED = 0.1 // world units per ms
+const SIGNAL_LINE = '#4ade80'
+const SIGNAL_HEAD = '#dcfce7'
+const SIGNAL_TAIL = '#86efac'
+const SIGNAL_TAIL_LEN = 10 // art pixels, one apart
+// One heartbeat: sideways offsets in art pixels across BEAT_PX art pixels of
+// travel. A small bump, the spike up, the dip, recovery.
+const BEAT = [0, 1, 0, -1, 6, -4, 1, 0, 0]
+const BEAT_PX = 14
+// Each run's start and where along the edge (0..1) its beats fall.
+const signalRun = new WeakMap<object, { start: number; beats: number[] }>()
+
+// One to three beats per run, kept off the edge's ends.
+function randomBeats(): number[] {
+  return Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => 0.15 + Math.random() * 0.7)
+}
+
+// How long a signal takes to cross the edge.
+export function signalMs(l: GraphLink): number {
+  const s = l.source as unknown as GraphNode | string
+  const t = l.target as unknown as GraphNode | string
+  if (typeof s !== 'object' || typeof t !== 'object') return 0
+  return Math.hypot((t.x ?? 0) - (s.x ?? 0), (t.y ?? 0) - (s.y ?? 0)) / SIGNAL_SPEED
+}
+
+// `drawOutMs`, while given, is how far (ms) the ship's first signal is on
+// its way to the planet; the line exists only between the ship and it.
+export function paintSignal(l: GraphLink, ctx: CanvasRenderingContext2D, drawOutMs?: number) {
+  const s = l.source as unknown as GraphNode | string
+  const t = l.target as unknown as GraphNode | string
+  if (typeof s !== 'object' || typeof t !== 'object') return
+  const len = Math.hypot((t.x ?? 0) - (s.x ?? 0), (t.y ?? 0) - (s.y ?? 0))
+  if (!len) return
+  // Measured from where the blip sets off: the ship while drawing out,
+  // otherwise the planet (the link's source).
+  const fromShip = drawOutMs !== undefined
+  const [from, to] = fromShip ? [t, s] : [s, t]
+  const ox = from.x ?? 0
+  const oy = from.y ?? 0
+  const ux = ((to.x ?? 0) - ox) / len
+  const uy = ((to.y ?? 0) - oy) / len
+  let phase: number
+  let beats: number[]
+  if (drawOutMs !== undefined) {
+    phase = drawOutMs
+    // Fixed for the whole draw-out run: two beats from the edge's hash.
+    const h = hash(`${s.id}>${t.id}`)
+    beats = [0.2 + ((h & 0xff) / 255) * 0.3, 0.55 + (((h >> 8) & 0xff) / 255) * 0.3]
+  } else {
+    const now = performance.now()
+    let run = signalRun.get(l)
+    if (!run || now > run.start + len / SIGNAL_SPEED) {
+      run = { start: now + COMET_WAIT_MIN_MS + Math.random() * (COMET_WAIT_MAX_MS - COMET_WAIT_MIN_MS), beats: randomBeats() }
+      signalRun.set(l, run)
+    }
+    phase = now - run.start
+    beats = run.beats
+  }
+
+  deviceSpace(ctx, (toX, toY, k) => {
+    const dpr = devicePixelRatio || 1
+    const px = Math.max(1, Math.round(ART_PX * dpr))
+    const step = (ART_PX * dpr) / k // one art pixel, in world units
+    const at = (d: number, side: number, style: string, alpha: number) => {
+      ctx.globalAlpha = alpha
+      ctx.fillStyle = style
+      ctx.fillRect(
+        toX(ox + ux * d - uy * side * step) - px / 2,
+        toY(oy + uy * d + ux * side * step) - px / 2,
+        px,
+        px
+      )
+    }
+    const head = Math.min(len, Math.max(0, phase * SIGNAL_SPEED))
+    // Line: a pixel every 6 CSS px, only behind the blip while drawing out.
+    const gap = (6 * dpr) / k
+    const lineEnd = fromShip ? head : len
+    for (let d = gap / 2; d < lineEnd; d += gap) at(d, 0, SIGNAL_LINE, 0.35)
+    if (phase < 0 || phase * SIGNAL_SPEED > len) return
+    // Sideways offset (art px) of the blip's path at distance d: zero except
+    // across a beat, where it follows BEAT.
+    const side = (d: number) => {
+      for (const b of beats) {
+        const x = ((d - b * len) / (BEAT_PX * step)) * (BEAT.length - 1)
+        if (x < 0 || x >= BEAT.length - 1) continue
+        const i = Math.floor(x)
+        return Math.round(BEAT[i] + (BEAT[i + 1] - BEAT[i]) * (x - i))
+      }
+      return 0
+    }
+    // Tail first, fading behind the head, then the bright head on top.
+    for (let i = SIGNAL_TAIL_LEN; i > 0; i--) {
+      const d = head - i * step
+      if (d >= 0) at(d, side(d), SIGNAL_TAIL, 1 - i / (SIGNAL_TAIL_LEN + 1))
+    }
+    at(head, side(head), SIGNAL_HEAD, 1)
+  })
+}
