@@ -70,14 +70,30 @@ export async function createGuestNode(
 }
 
 // False when the token is not the source node's, so only its creator links it,
-// or when a page asks for CRL: only guest categories hang directly under it.
-export async function createGuestLink(source: string, target: string, editToken: string): Promise<boolean> {
+// when a page asks for CRL (only guest categories hang directly under it), or
+// when `toShip` and the target ship does not exist or hangs from the source:
+// that edge would close a cycle.
+export async function createGuestLink(source: string, target: string, editToken: string, toShip: boolean): Promise<boolean> {
   const s = await db()
   const rows = await s`
     SELECT 1 FROM guest_nodes
     WHERE id = ${source} AND edit_token = ${editToken} AND (${target} <> 'crl' OR type = 'category')
   `
   if (rows.length === 0) return false
+  if (toShip) {
+    // Every ship the target hangs from, itself included; UNION stops at
+    // repeats, so this ends even on bad data.
+    const ok = await s`
+      WITH RECURSIVE up(id) AS (
+        SELECT ${target}::text
+        UNION
+        SELECT l.target FROM guest_links l JOIN up ON l.source = up.id
+      )
+      SELECT 1 FROM guest_nodes
+      WHERE id = ${target} AND NOT EXISTS (SELECT 1 FROM up WHERE up.id = ${source})
+    `
+    if (ok.length === 0) return false
+  }
   await s`INSERT INTO guest_links (source, target) VALUES (${source}, ${target}) ON CONFLICT DO NOTHING`
   return true
 }

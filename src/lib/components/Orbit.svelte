@@ -6,11 +6,17 @@
   import { arrival, reducedMotion, ZOOM_MS, zoomStars } from '#lib/starfield.ts'
 
   // A solar system around Ryan's photo: every link is a pixel planet on its
-  // own orbit. Radii step outward from the sun, and periods follow Kepler
-  // (T proportional to r^1.5) so inner planets lap the outer ones.
-  // The first orbit keeps a passing planet clear of the sun's hint text.
+  // own orbit, except the two resumes, twin planets that circle each other
+  // as they share one orbit. Radii step outward from the sun, and periods
+  // follow Kepler (T proportional to r^1.5) so inner planets lap the outer
+  // ones. The first orbit keeps a passing planet clear of the sun's hint text.
   const FIRST_ORBIT = 104
-  const ORBIT_STEP = 34
+  const ORBIT_STEP = 42
+  // Twins sit TWIN_R from their shared centre on the orbit and go round it
+  // once every TWIN_PERIOD_S; their orbit gets TWIN_R of extra room each side.
+  const TWINS = ['resume-research', 'resume-swe']
+  const TWIN_R = 48
+  const TWIN_PERIOD_S = 7
   const INNER_PERIOD_S = 9
   // Every planet is drawn with the same 4px art pixel; sizes vary by how many
   // cells across each one is, so bigger planets get more detail, not blurrier
@@ -35,19 +41,33 @@
     }
   }
 
-  const planets = [
-    ...socialLinks.map((l) => ({ ...l, about: false })),
-    { id: 'about', label: 'About', href: '/', external: false, image: undefined, about: true }
-  ].map((p, i) => {
-    const radius = FIRST_ORBIT + i * ORBIT_STEP
+  // Every body, in order; `k` indexes `anchors` and `near`.
+  const planets = socialLinks.map((p, k) => {
+    const cells = PLANET_CELLS[k % PLANET_CELLS.length]
+    return { ...p, k, size: cells * CELL_PX, sprite: sprite(cells), color: PLANET_COLORS[k % PLANET_COLORS.length] }
+  })
+  type Planet = (typeof planets)[number]
+
+  // One orbit per planet, but one shared by the twins.
+  const groups: Planet[][] = []
+  for (const p of planets) {
+    const twinGroup = TWINS.includes(p.id) ? groups.find((g) => TWINS.includes(g[0].id)) : undefined
+    if (twinGroup) twinGroup.push(p)
+    else groups.push([p])
+  }
+  let reach = FIRST_ORBIT - ORBIT_STEP
+  const orbits = groups.map((bodies, i) => {
+    const twin = bodies.length > 1
+    reach += ORBIT_STEP + (twin || (groups[i - 1]?.length ?? 0) > 1 ? TWIN_R : 0)
+    const radius = reach
     const period = INNER_PERIOD_S * (radius / FIRST_ORBIT) ** 1.5
     // Spread the starting angles (golden angle) so planets do not line up;
     // a negative delay starts each orbit part-way round.
     const delay = -(((i * 137.5) % 360) / 360) * period
-    const cells = PLANET_CELLS[i % PLANET_CELLS.length]
-    return { ...p, radius, period, delay, size: cells * CELL_PX, sprite: sprite(cells), color: PLANET_COLORS[i % PLANET_COLORS.length] }
+    return { bodies, twin, radius, period, delay }
   })
-  const systemSize = 2 * (FIRST_ORBIT + (planets.length - 1) * ORBIT_STEP) + Math.max(...planets.map((p) => p.size)) + 24
+  const maxSize = Math.max(...planets.map((p) => p.size))
+  const systemSize = 2 * Math.max(...orbits.map((o) => o.radius + (o.twin ? TWIN_R : 0))) + maxSize + 24
 
   // A planet stops on its orbit while the cursor is near it, so it can be
   // caught and clicked; its spin layer and its upright counter-spin pause
@@ -115,64 +135,85 @@
 <svelte:window bind:innerWidth={w} bind:innerHeight={h} onpointermove={trackCursor} />
 <svelte:document onpointerleave={() => (near = planets.map(() => false))} />
 
+<!-- One planet. `place` positions it and sets its upright counter-spin. -->
+{#snippet planet(p: Planet, place: string, play: string)}
+  <!-- data-sveltekit-reload: the non-external entries are static files
+       (the resume PDFs). Left to the client router, a click would be
+       routed to [...path], find no vault note, and show the 404 page. -->
+  <a
+    bind:this={anchors[p.k]}
+    href={p.href}
+    target={p.external ? '_blank' : undefined}
+    rel={p.external ? 'noopener noreferrer' : undefined}
+    data-sveltekit-reload
+    aria-label={p.label}
+    class="group absolute pointer-events-auto flex items-center justify-center text-white"
+    style="width: {p.size}px; height: {p.size}px; {place}; animation-play-state: {play}"
+  >
+    <svg viewBox="0 0 {p.sprite.cells} {p.sprite.cells}" class="absolute inset-0 w-full h-full" shape-rendering="crispEdges" aria-hidden="true">
+      <path d={p.sprite.body} fill={p.color} />
+      {#each p.sprite.shadows as s (s.opacity)}
+        <path d={s.d} fill="#000" fill-opacity={s.opacity} />
+      {/each}
+    </svg>
+    <span class="relative drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] transition-transform group-hover:scale-110">
+      {#if p.image}
+        <!-- Logos are single-colour SVGs used as a mask over currentColor,
+             so they take the planet's text colour like the inline icons. -->
+        <span
+          class="block w-5 h-5 bg-current"
+          style="-webkit-mask: url({p.image}) center / contain no-repeat; mask: url({p.image}) center / contain no-repeat"
+          aria-hidden="true"
+        ></span>
+      {:else}
+        {@render icon(p.id)}
+      {/if}
+    </span>
+    <span
+      class="absolute top-full mt-1 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-medium text-slate-300 group-hover:text-white"
+    >
+      {p.label}
+    </span>
+  </a>
+{/snippet}
+
 <div class="relative" style="width: {systemSize}px; height: {systemSize}px; transform: scale({fit})">
-  <!-- Orbits and planets: one spinning layer per planet, its own period. -->
+  <!-- Orbits and planets: one spinning layer per orbit, its own period. -->
   <div
     class="absolute inset-0 transition-all ease-in"
     style="transition-duration: {ZOOM_MS / 2}ms; {collapsing ? 'transform: scale(0.05); opacity: 0' : ''}"
   >
-    {#each planets as p, i (p.id)}
+    {#each orbits as o (o.bodies[0].id)}
+      <!-- An orbit stops while the cursor is near any of its planets. -->
+      {@const play = o.bodies.some((p) => near[p.k]) ? 'paused' : 'running'}
+      {@const spin = `${o.period}s linear ${o.delay}s infinite`}
+      {@const fly = emerge ? ', orbit-emerge 700ms cubic-bezier(0.33, 1, 0.68, 1)' : ''}
       <div
         class="absolute rounded-full border border-dashed border-slate-500/20 pointer-events-none"
-        style="width: {2 * p.radius}px; height: {2 * p.radius}px; left: calc(50% - {p.radius}px); top: calc(50% - {p.radius}px)"
+        style="width: {2 * o.radius}px; height: {2 * o.radius}px; left: calc(50% - {o.radius}px); top: calc(50% - {o.radius}px)"
       ></div>
-      <div
-        class="absolute inset-0 pointer-events-none"
-        style="animation: orbit-spin {p.period}s linear {p.delay}s infinite; animation-play-state: {near[i] ? 'paused' : 'running'}"
-      >
-        <!-- data-sveltekit-reload: the non-external entries are static files
-             (the resume PDFs). Left to the client router, a click would be
-             routed to [...path], find no vault note, and show the 404 page.
-             Not for About, which is a real route. -->
-        <a
-          bind:this={anchors[i]}
-          href={p.href}
-          target={p.external ? '_blank' : undefined}
-          rel={p.external ? 'noopener noreferrer' : undefined}
-          data-sveltekit-reload={p.about ? undefined : true}
-          aria-label={p.label}
-          class="group absolute pointer-events-auto flex items-center justify-center text-white"
-          style="width: {p.size}px; height: {p.size}px; left: 50%; top: calc(50% - {p.radius}px); animation: counter-spin {p.period}s linear {p.delay}s infinite{emerge ? ', orbit-emerge 700ms cubic-bezier(0.33, 1, 0.68, 1)' : ''}; animation-play-state: {near[i] ? 'paused' : 'running'}"
-        >
-          <svg viewBox="0 0 {p.sprite.cells} {p.sprite.cells}" class="absolute inset-0 w-full h-full" shape-rendering="crispEdges" aria-hidden="true">
-            <path d={p.sprite.body} fill={p.color} />
-            {#each p.sprite.shadows as s (s.opacity)}
-              <path d={s.d} fill="#000" fill-opacity={s.opacity} />
-            {/each}
-          </svg>
-          <span class="relative drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] transition-transform group-hover:scale-110">
-            {#if p.about}
-              <svg viewBox="0 0 24 24" fill="currentColor" class="w-5 h-5" aria-hidden="true">
-                <path d="M12 12c2.7 0 4-1.8 4-4s-1.3-4-4-4-4 1.8-4 4 1.3 4 4 4zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z" />
-              </svg>
-            {:else if p.image}
-              <!-- Logos are single-colour SVGs used as a mask over currentColor,
-                   so they take the planet's text colour like the inline icons. -->
-              <span
-                class="block w-5 h-5 bg-current"
-                style="-webkit-mask: url({p.image}) center / contain no-repeat; mask: url({p.image}) center / contain no-repeat"
-                aria-hidden="true"
-              ></span>
-            {:else}
-              {@render icon(p.id)}
-            {/if}
-          </span>
-          <span
-            class="absolute top-full mt-1 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-medium text-slate-300 group-hover:text-white"
+      <div class="absolute inset-0 pointer-events-none" style="animation: orbit-spin {spin}; animation-play-state: {play}">
+        {#if !o.twin}
+          {@render planet(o.bodies[0], `left: 50%; top: calc(50% - ${o.radius}px); animation: counter-spin ${spin}${fly}`, play)}
+        {:else}
+          <!-- Twins: a zero-size point on the orbit spins at the pair's
+               centre. Each twin hangs TWIN_R from it inside a zero-size
+               counter-spin that undoes the orbit's turn, and the planet's own
+               counter-spin undoes the pair's, so both stay upright. -->
+          <div
+            class="absolute w-0 h-0"
+            style="left: 50%; top: calc(50% - {o.radius}px); animation: orbit-spin {TWIN_PERIOD_S}s linear infinite{fly}; animation-play-state: {play}"
           >
-            {p.label}
-          </span>
-        </a>
+            {#each o.bodies as p, j (p.id)}
+              <div
+                class="absolute w-0 h-0"
+                style="left: {j ? TWIN_R : -TWIN_R}px; top: 0; animation: counter-spin {spin}; animation-play-state: {play}"
+              >
+                {@render planet(p, `left: 0; top: 0; animation: counter-spin ${TWIN_PERIOD_S}s linear infinite`, play)}
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/each}
   </div>

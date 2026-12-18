@@ -1,6 +1,7 @@
 <script lang="ts">
   import CornerLink from '#lib/components/CornerLink.svelte'
   import Orbit from '#lib/components/Orbit.svelte'
+  import SongEmbed from '#lib/components/SongEmbed.svelte'
 </script>
 
 <svelte:head>
@@ -12,3 +13,4 @@
 </main>
 
 <CornerLink href="/" label="Index" icon="index" side="right" />
+<SongEmbed uri="spotify:track:4Jn7vxymfReld4QVZ4QTIG" />

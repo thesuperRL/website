@@ -19,7 +19,7 @@
         <path d="M8.2 10.8l7.6-4.6M8.2 13.2l7.6 4.6" />
       </g>
     {:else if icon === 'about'}
-      <!-- same person glyph as the About node in Orbit.svelte -->
+      <!-- a person glyph -->
       <path
         fill="currentColor"
         d="M12 12c2.7 0 4-1.8 4-4s-1.3-4-4-4-4 1.8-4 4 1.3 4 4 4zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z"

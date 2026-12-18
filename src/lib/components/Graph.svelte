@@ -3,7 +3,7 @@
   import type ForceGraph from 'force-graph'
   import type { GraphLink, GraphNode } from '#lib/types.ts'
   import { BG, collideR, images, paintHitArea, paintLink, paintNode, paintSignal, ROOT_SCREEN_R } from '#lib/graphPainter.ts'
-  import { ZOOM_MS } from '#lib/starfield.ts'
+  import { shootingStar, ZOOM_MS } from '#lib/starfield.ts'
 
   // The camera move between /graph and /about while it runs: the dive into
   // CRL on the way there, or the rise out of it on the way back. Module-level
@@ -227,18 +227,25 @@
     }
     const onScreen = new Map(cur.nodes.map((n) => [n.id, n]))
     const shown = ships.on ? ships.shown() : { nodes: [], links: [] }
+    // A ship's parent on screen: a ship parent as is, a vault parent hidden
+    // in the contracted view as its nearest ancestor on screen.
     const dockedTo = (target: string) => {
+      if (isGuest(target)) return target
       let id: string | undefined = target
       while (id && !onScreen.has(id)) id = vaultParent.get(id)
       return id ?? 'crl'
     }
+    // Ships come oldest first, so a parent ship is placed (and in onScreen)
+    // before the ships docked to it.
     const guestNodes = shown.nodes.map((s): GraphNode => {
       const existing = onScreen.get(s.id)
       if (existing) return existing
       const parentId = shown.links.find((l) => l.source === s.id)?.target
       const near = at?.id === s.id ? at : onScreen.get(parentId ? dockedTo(parentId) : 'crl')
       const jitter = () => (Math.random() - 0.5) * 40
-      return { id: s.id, name: s.name, type: s.type, x: (near?.x ?? 0) + jitter(), y: (near?.y ?? 0) + jitter() }
+      const n: GraphNode = { id: s.id, name: s.name, type: s.type, x: (near?.x ?? 0) + jitter(), y: (near?.y ?? 0) + jitter() }
+      onScreen.set(s.id, n)
+      return n
     })
     const guestLinks = shown.links.map((l): GraphLink => ({ source: dockedTo(l.target), target: l.source, kind: 'hierarchy' }))
     const endpoint = (e: unknown) => (typeof e === 'object' && e ? (e as GraphNode).id : String(e))
@@ -430,8 +437,10 @@
       .onNodeClick(handleNodeClick)
       // With ships shown, empty space launches one (or closes a ship's panel).
       // One at a time: a launched ship must be docked or destroyed first.
+      // Without, it summons a shooting star through the click.
       .onBackgroundClick((e) => {
-        if (!ships.on || ships.mode !== 'view') return
+        if (!ships.on) return shootingStar(e.clientX, e.clientY)
+        if (ships.mode !== 'view') return
         if (ships.panel) {
           ships.panel = null
           return

@@ -1,6 +1,7 @@
 <script lang="ts">
   import CornerLink from '#lib/components/CornerLink.svelte'
   import Graph from '#lib/components/Graph.svelte'
+  import SongEmbed from '#lib/components/SongEmbed.svelte'
   import type { PageProps } from './$types'
 
   let { data }: PageProps = $props()
@@ -15,3 +16,4 @@
 </main>
 
 <CornerLink href="/" label="Index" icon="index" side="right" />
+<SongEmbed uri="spotify:track:4YCLQT5CSefjZxebJx8wff" />

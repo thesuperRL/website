@@ -126,9 +126,34 @@ export class Ships {
     return true
   }
 
-  // A ship is docked while it has an edge to a node of the vault.
-  private isAttached(id: string): boolean {
-    return this.guest.links.some((l) => l.source === id && this.vaultIds.has(l.target))
+  // The ships that are docked: a chain of edges leads from each to the vault,
+  // so a ship docked to a docked ship counts too.
+  private attached(): Set<string> {
+    const ok = new Set<string>()
+    for (let grew = true; grew; ) {
+      grew = false
+      for (const l of this.guest.links) {
+        if (ok.has(l.source) || !(this.vaultIds.has(l.target) || ok.has(l.target))) continue
+        ok.add(l.source)
+        grew = true
+      }
+    }
+    return ok
+  }
+
+  // Whether ship `id` is the ship being docked or hangs from it through any
+  // chain of edges: docking to it would close a cycle.
+  private hangsFromPending(id: string): boolean {
+    const seen = new Set<string>()
+    const up = [id]
+    let cur: string | undefined
+    while ((cur = up.pop()) !== undefined) {
+      if (cur === this.pendingId) return true
+      if (seen.has(cur)) continue
+      seen.add(cur)
+      for (const l of this.guest.links) if (l.source === cur) up.push(l.target)
+    }
+    return false
   }
 
   // The ships to draw and their edges (stored ship -> parent). Unattached
@@ -136,9 +161,13 @@ export class Ships {
   // docking: one whose creator left before drawing an edge, or whose parent
   // left the vault, should not exist.
   shown(): { nodes: GuestNode[]; links: GuestLink[] } {
-    const nodes = this.guest.nodes.filter((g) => g.id === this.pendingId || this.isAttached(g.id))
+    const ok = this.attached()
+    const nodes = this.guest.nodes.filter((g) => g.id === this.pendingId || ok.has(g.id))
     const ids = new Set(nodes.map((g) => g.id))
-    return { nodes, links: this.guest.links.filter((l) => ids.has(l.source) && this.vaultIds.has(l.target)) }
+    return {
+      nodes,
+      links: this.guest.links.filter((l) => ids.has(l.source) && (this.vaultIds.has(l.target) || ids.has(l.target)))
+    }
   }
 
   flash(msg: string) {
@@ -147,7 +176,7 @@ export class Ships {
   }
 
   canLink(n: GraphNode): boolean {
-    if (isGuest(n.id)) return false
+    if (isGuest(n.id)) return !this.hangsFromPending(n.id)
     return n.type === 'category' || n.type === 'page' || (n.type === 'root' && this.pendingIsCategory)
   }
 
@@ -218,7 +247,7 @@ export class Ships {
   // second one destroys it, with a little explosion where it was.
   async finish() {
     const id = this.pendingId
-    if (id && this.pendingToken && !this.isAttached(id)) {
+    if (id && this.pendingToken && !this.attached().has(id)) {
       if (!this.warnUnattached) {
         this.warnUnattached = true
         return
@@ -262,12 +291,14 @@ export class Ships {
   }
 
   // How to draw a ship's edge (parent -> ship): false while it waits for the
-  // ship to be revealed, then the ship's first signal's progress (ms) while
-  // it draws the edge out, then undefined for the normal signal.
+  // ship (and a parent ship) to be revealed, then the ship's first signal's
+  // progress (ms) while it draws the edge out, then undefined for the normal
+  // signal.
   edgeDrawOut(l: GraphLink): number | false | undefined {
+    const s = l.source as unknown as GraphNode | string
     const t = l.target as unknown as GraphNode | string
-    if (typeof t !== 'object') return false
-    if (!this.revealed(t)) return false
+    if (typeof s !== 'object' || typeof t !== 'object') return false
+    if (!this.revealed(t) || !this.revealed(s)) return false
     const from = this.edgesFrom.get(t.id)
     if (from === undefined) return undefined
     const ms = performance.now() - from - EDGE_DELAY_MS

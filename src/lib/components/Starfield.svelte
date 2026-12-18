@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { reducedMotion, starfield } from '#lib/starfield.ts'
+  import { reducedMotion, SHOOTING_SPEED, SHOOTING_TAIL, shootingStars, starfield } from '#lib/starfield.ts'
   import { galaxySprite, nebulaSprite } from '#lib/deepSky.ts'
   import { hash } from '#lib/pixel.ts'
 
@@ -182,6 +182,25 @@
             }
           }
         }
+      }
+      // Shooting stars, over every layer: a bright 2x2 head and a tail
+      // fading behind it, one canvas pixel per step. Finished ones retire.
+      for (let i = shootingStars.length - 1; i >= 0; i--) {
+        const m = shootingStars[i]
+        const d = (now - m.start) * SHOOTING_SPEED
+        if (d > m.len) {
+          shootingStars.splice(i, 1)
+          continue
+        }
+        if (d < 0) continue
+        const hx = (m.x0 + m.dx * d) / PIXEL
+        const hy = (m.y0 + m.dy * d) / PIXEL
+        const tail = Math.min(d, SHOOTING_TAIL) / PIXEL
+        ctx.fillStyle = '#dbeafe'
+        for (let s = 1; s < tail; s++) dot(Math.round(hx - m.dx * s), Math.round(hy - m.dy * s), m.alpha * 0.9 * (1 - s / tail))
+        ctx.fillStyle = '#ffffff'
+        ctx.globalAlpha = m.alpha
+        ctx.fillRect(Math.round(hx) - 1, Math.round(hy) - 1, 2, 2)
       }
       ctx.globalAlpha = 1
     }

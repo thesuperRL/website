@@ -23,6 +23,60 @@ export const ZOOM_MS = 900
 // place instead of emerging from the sun.
 export const arrival = { byDive: false }
 
+// Shooting stars, in CSS px of the viewport; Starfield.svelte draws and
+// retires them. Each flies in from off screen, through its point, and off
+// the far side.
+export interface ShootingStar {
+  x0: number // where it starts, off screen
+  y0: number
+  dx: number // unit direction
+  dy: number
+  len: number // path length, start to off screen
+  start: number // performance.now() when it sets off
+  alpha: number // brightness, random per star
+}
+export const shootingStars: ShootingStar[] = []
+export const SHOOTING_SPEED = 1.4 // CSS px per ms
+export const SHOOTING_TAIL = 60 // CSS px
+// Chance a summoned star brings a meteor shower: more stars on the same
+// heading, through random points of the screen, staggered over a moment.
+const SHOWER_CHANCE = 0.06
+const SHOWER_MIN = 8
+const SHOWER_MAX = 16
+const SHOWER_SPREAD_MS = 1800
+
+// Distance from (x, y), inside the w x h screen, to its edge along (dx, dy).
+function toEdge(x: number, y: number, dx: number, dy: number, w: number, h: number): number {
+  const tx = dx > 0 ? (w - x) / dx : dx < 0 ? -x / dx : Infinity
+  const ty = dy > 0 ? (h - y) / dy : dy < 0 ? -y / dy : Infinity
+  return Math.min(tx, ty)
+}
+
+function launch(x: number, y: number, dx: number, dy: number, start: number) {
+  const w = innerWidth
+  const h = innerHeight
+  const back = toEdge(x, y, -dx, -dy, w, h) + SHOOTING_TAIL
+  const ahead = toEdge(x, y, dx, dy, w, h) + SHOOTING_TAIL
+  shootingStars.push({ x0: x - dx * back, y0: y - dy * back, dx, dy, len: back + ahead, start, alpha: 0.35 + Math.random() * 0.65 })
+}
+
+// Summons a shooting star from a random direction through viewport point
+// (x, y); now and then a meteor shower comes with it. Skipped under reduced
+// motion, where the sky is still.
+export function shootingStar(x: number, y: number) {
+  if (reducedMotion()) return
+  const a = Math.random() * Math.PI * 2
+  const dx = Math.cos(a)
+  const dy = Math.sin(a)
+  const now = performance.now()
+  launch(x, y, dx, dy, now)
+  if (Math.random() >= SHOWER_CHANCE) return
+  const n = SHOWER_MIN + Math.floor(Math.random() * (SHOWER_MAX - SHOWER_MIN + 1))
+  for (let i = 0; i < n; i++) {
+    launch(Math.random() * innerWidth, Math.random() * innerHeight, dx, dy, now + Math.random() * SHOWER_SPREAD_MS)
+  }
+}
+
 let anim = 0
 let settle: (() => void) | null = null
 
