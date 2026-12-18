@@ -83,7 +83,7 @@
           >. I also conduct research with
           <a href="https://lorrie.cranor.org/" class={LINK} target="_blank" rel="noreferrer">Professor Lorrie Cranor</a>
           at <a href="https://www.cylab.cmu.edu/" class={LINK} target="_blank" rel="noreferrer">CyLab</a> on exactly that
-          intersection of AI and Security, using a variation of ML systems to detect smishing and spam messages. In addition, I run hosting and authentication for
+          intersection of AI and Security, using various ML systems to detect phishing and spam SMS messages. In addition, I run hosting and authentication for
           university-wide services as the DevOps Tech Lead at
           <a href="https://scottylabs.org/" class={LINK} target="_blank" rel="noreferrer">ScottyLabs</a>.
         </p>
