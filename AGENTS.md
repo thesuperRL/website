@@ -325,6 +325,22 @@ renderGuestMarkdown(content: string): Promise<string> // untrusted visitor text,
 
 ---
 
+## Deployment
+
+Railway project `website` (Hobby plan), environment `production`, both services in `us-east`:
+
+- `web`: this repo, built by Railpack (`npm run build`, `npm start`). Variables: `DATABASE_URL=${{Postgres.DATABASE_URL}}` (private network), `PROTOCOL_HEADER=x-forwarded-proto`, `HOST_HEADER=x-forwarded-host` (so `event.url` is the public `https://` origin behind Railway's proxy).
+- `Postgres`: Railway's Postgres template with a volume. Tables are created on the first `/make-my-graph` request. No public TCP proxy. For pruning, use the dashboard's Postgres **Data** tab. `railway ssh` / `railway connect` authenticate with whichever key `ssh` offers first, and on this machine the agent's `id_ed25519` belongs to a *different* Railway account (ScottyLabs), so check which account answers with a harmless command before running anything over them.
+
+Deploy with `railway up -s web --ci` from the repo root (it uploads the working tree, honouring `.gitignore`). Railway cannot auto-deploy from Codeberg.
+
+Gotchas:
+
+- **One region only on Hobby.** `railway scale` changes *add* regions; zero the old one by its short ID (`railway scale -s web ams=0 us-east=1`). A deploy created while two regions are configured fails with "Your plan can only deploy to a single region" and no build log; check `railway deployment list -s web --json` for `configErrors`.
+- **Domains:** `thesuperrl.com` and `www.thesuperrl.com` (two custom domains is the Hobby limit per service). DNS is at Cloudflare and both records must be **DNS only (grey cloud)**: `rateLimit.ts` keys on `X-Real-IP`, which Railway's edge sets to the connecting address, so behind Cloudflare's proxy every visitor would share Cloudflare's few IPs and one limit.
+- `railway domain <custom>` can print "Failed to create custom domain" even when it succeeded; confirm with `railway domain list -s web`.
+- Railpack picks the newest Node (26 at first deploy) since `package.json` has no `engines` field.
+
 ## Testing & QA
 
 No test framework. QA is static analysis, a few `node:test` files under `tests/` (run with `npm test`; Node strips the TypeScript itself), plus manual verification:
