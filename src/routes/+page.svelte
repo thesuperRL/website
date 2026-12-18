@@ -93,7 +93,13 @@
           <a href="https://www.spiritracingsystems.com/" class={LINK} target="_blank" rel="noreferrer">Spirit</a> in CMU's
           Buggy races.
         </p>
-        <p>You can find my resume and more <a href="/about" class={LINK}>on my about page</a>.</p>
+        <!-- data-sveltekit-reload: the PDFs are static files; the client router
+             would send them to [...path] and show the 404 page. -->
+        <p>
+          You can find my <a href="/resume-swe.pdf" class={LINK} data-sveltekit-reload>SWE</a> and
+          <a href="/resume-research.pdf" class={LINK} data-sveltekit-reload>Research</a> resume and more
+          <a href="/about" class={LINK}>on my about page</a>.
+        </p>
       </div>
     </section>
 
