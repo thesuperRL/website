@@ -1,5 +1,6 @@
 <script lang="ts">
   import CornerLink from '#lib/components/CornerLink.svelte'
+  import { PROFILE_PHOTO } from '#lib/nodeImages.ts'
   import type { PageProps } from './$types'
 
   let { data }: PageProps = $props()
@@ -10,10 +11,6 @@
   }
 
   // ── Edit your page here ─────────────────────────────────────────────────
-  // Photo floated beside the description, e.g. '/images/me.jpg' for a file at
-  // static/images/me.jpg. null hides it.
-  const PHOTO: string | null = null
-
   // One entry per course you TA'd; terms without an href render as plain text.
   // e.g. { course: '15-122 Principles of Imperative Computation', terms: [{ label: 'Fall 2026', href: 'https://...' }] }
   const TA: { course: string; terms: Link[] }[] = [
@@ -59,9 +56,7 @@
     <h1 class="text-3xl font-bold text-white mb-8">Ryan Li</h1>
 
     <section class="flow-root">
-      {#if PHOTO}
-        <img src={PHOTO} alt="Ryan Li" class="float-left w-40 rounded-lg mr-6 mb-4" />
-      {/if}
+      <img src={PROFILE_PHOTO} alt="Ryan Li" class="float-left w-40 rounded-lg mr-6 mb-4" />
       <!-- Your description goes here. -->
       <p class="text-slate-500 italic">Description goes here.</p>
     </section>

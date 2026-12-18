@@ -69,7 +69,7 @@ No global state store. No context. `Graph.svelte` holds the ForceGraph instance 
 |`src/lib/server/`|Server-only modules: `vault.ts` (all vault reads, graph data, preprocessing), `markdown.ts` (unified pipelines), `db.ts` (Postgres, guest graph only), `rateLimit.ts`|
 |`src/lib/types.ts`|Shared vault + graph interfaces; imported by both sides|
 |`src/lib/social.ts`|`SocialLink` interface + `socialLinks` array (GitHub, Codeberg, ScottyLabs Forgejo, LinkedIn, Resume). A link's optional `image` is a single-colour SVG drawn as a mask over the node's text colour|
-|`src/lib/nodeImages.ts`|Images for graph nodes that have no frontmatter: `ROOT_IMAGE` (CRL) and `CATEGORY_IMAGES` (keyed by folder path, e.g. `cmu/scottylabs`)|
+|`src/lib/nodeImages.ts`|Images for graph nodes that have no frontmatter: `ROOT_IMAGE` (CRL) and `CATEGORY_IMAGES` (keyed by folder path, e.g. `cmu/scottylabs`). `PROFILE_PHOTO` (`static/images/pfp.jpg`) is the index page portrait, `ROOT_IMAGE`, and the photo inside `CrlNode`|
 |`src/app.html`|HTML shell; `<body>` classes and `theme-color` live here|
 |`src/app.css`|Global CSS: highlight.js + KaTeX stylesheets, Tailwind directives, keyframes, prose overrides|
 |`website-slash-blog/`|Obsidian vault; subdirectory = category (except `images/`, which holds that folder's attachments), `.md` file = post|

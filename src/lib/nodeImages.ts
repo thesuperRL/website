@@ -7,7 +7,13 @@
 //     from the site root, so static/images/tartan.png is '/images/tartan.png'.
 //   - anything else: a vault attachment, found the same way as ![[name.png]].
 
-export const ROOT_IMAGE: string | undefined = undefined
+// Ryan's photo: the index page's portrait and, through ROOT_IMAGE, the CRL
+// node on the graph and the orbit (CrlNode.svelte), so swapping the photo is
+// replacing static/images/pfp.jpg. Vendored, not hotlinked, so it survives the
+// source page changing.
+export const PROFILE_PHOTO = '/images/pfp.jpg'
+
+export const ROOT_IMAGE: string | undefined = PROFILE_PHOTO
 
 // Keyed by the category's folder path from the vault root: each folder name
 // lowercased with spaces as hyphens, joined with `/` (CMU/ScottyLabs is
